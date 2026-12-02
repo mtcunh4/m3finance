@@ -430,6 +430,8 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .seletor-mes{display:inline-flex; gap:4px; align-items:center;}
 .info-parcela{border:1px solid var(--avencer-bar); background:var(--avencer-bg); border-radius:10px; padding:10px 12px; font-size:13px; display:flex; flex-direction:column; gap:3px;}
 .info-parcela-topo{font-weight:700; color:var(--avencer-badge);}
+.field .info-parcela .opc-rep{display:flex !important; flex-direction:row; align-items:center; gap:8px; font-size:13px; font-weight:500; color:var(--text); margin:2px 0; cursor:pointer;}
+.field .info-parcela .opc-rep input{width:15px !important; height:15px; padding:0 !important; margin:0; flex:none; border:none; box-shadow:none; outline:none;}
 .info-parcela-serie{color:var(--text-muted); font-size:12.5px;}
 .parcela-tag{display:inline-block; font-size:11px; font-weight:700; padding:1px 7px; border-radius:99px; background:var(--avencer-badge-bg); color:var(--avencer-badge); margin-left:4px;}
 .status-rapido{font-size:12.5px; padding:5px 8px; border-radius:8px; border:1px solid var(--border); background:var(--input-bg); color:var(--text); cursor:pointer;}
@@ -2050,9 +2052,9 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "7.8"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION = "7.9"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
 const APP_VERSION_DATA = "05/11/2026";
-const APP_VERSION_DESC = "Despesas e Lançamentos: parcela em destaque ao lado do nome das recorrentes";
+const APP_VERSION_DESC = "Editar parcela recorrente: replicar o novo valor nas próximas ou em todas as parcelas em aberto";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
   if (badge) {
@@ -5019,6 +5021,14 @@ function abrirEditarLancamento(item) {
         <div class="form-grid">
           <div class="field"><label>Data</label><input id="ed_data" type="date" value="${item.data}"></div>
           <div class="field"><label>Valor (R$)</label><input id="ed_valor" type="text" placeholder="0,00"></div>
+          ${item.recorrenciaId ? `<div class="field full"><div class="info-parcela">
+            <div class="info-parcela-topo">🔁 ${item.totalParcelas ? `Parcela ${item.numero} de ${item.totalParcelas}` : `Ocorrência nº ${item.numero || "?"} (sem prazo definido)`}</div>
+            <div>Se mudar o valor, aplicar em:</div>
+            <label class="opc-rep"><input type="radio" name="ed_rep" value="esta" checked> Só nesta ${item.totalParcelas ? "parcela" : "ocorrência"}</label>
+            <label class="opc-rep"><input type="radio" name="ed_rep" value="proximas"> Nesta e nas próximas</label>
+            <label class="opc-rep"><input type="radio" name="ed_rep" value="todas"> Em todas, inclusive as anteriores</label>
+            <div class="info-parcela-serie">As que já estão pagas${isReceita ? " ou recebidas" : ""} não mudam.</div>
+          </div></div>` : ""}
           <div class="field full"><label>Descrição</label><input id="ed_desc" value="${item.descricao}"></div>
           <div class="field"><label>Categoria</label><select id="ed_cat">${optionsHtml(cats, "id", "nome", item.categoriaId)}</select></div>
           ${isReceita
@@ -5080,8 +5090,19 @@ function abrirEditarLancamento(item) {
               }
               if (isReceita && atualizado.status === "Recebido" && !atualizado.dataRecebimento) atualizado.dataRecebimento = atualizado.data;
               await DB.put("lancamentos", atualizado);
+              // Recorrente: replicar o novo valor nas outras parcelas em aberto, se pedido
+              let replicadas = 0;
+              const rep = (document.querySelector('input[name="ed_rep"]:checked') || {}).value || "esta";
+              if (item.recorrenciaId && rep !== "esta" && Math.abs(valor - (Number(item.valor) || 0)) > 0.005) {
+                const quitado = (x) => x.status === "Pago" || x.status === "Recebido";
+                const outras = (await DB.getAll("lancamentos")).filter(x => x.recorrenciaId === item.recorrenciaId && x.id !== item.id && !quitado(x)
+                  && (rep === "todas" || (x.data || "") > (item.data || "")));
+                if (outras.length) await DB.bulkPut("lancamentos", outras.map(x => ({ ...x, valor })));
+                replicadas = outras.length;
+                await logAction("editar", "recorrencia", `Valor de "${atualizado.descricao}" alterado para ${fmtMoney(valor)} em mais ${replicadas} parcela(s) (${rep === "todas" ? "todas em aberto" : "próximas"})`);
+              }
               Modal.close();
-              showToast("Lançamento atualizado", "success");
+              showToast(replicadas ? `Valor atualizado nesta e em mais ${replicadas} parcela(s)` : "Lançamento atualizado", "success");
               await logAction("editar", item.tipo, `${atualizado.descricao} — ${fmtMoney(atualizado.valor)}`);
               App.refresh();
             }
