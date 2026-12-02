@@ -434,6 +434,10 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .field .info-parcela .opc-rep input{width:15px !important; height:15px; padding:0 !important; margin:0; flex:none; border:none; box-shadow:none; outline:none;}
 .info-parcela-serie{color:var(--text-muted); font-size:12.5px;}
 .parcela-tag{display:inline-block; font-size:11px; font-weight:700; padding:1px 7px; border-radius:99px; background:var(--avencer-badge-bg); color:var(--avencer-badge); margin-left:4px;}
+.th-ordena{cursor:pointer; user-select:none; white-space:nowrap;}
+.th-ordena:hover{color:var(--text);}
+.th-ordena .seta{font-size:10px; opacity:.45; margin-left:3px;}
+.th-ordena.ativo .seta{opacity:1; color:var(--blue);}
 .status-rapido{font-size:12.5px; padding:5px 8px; border-radius:8px; border:1px solid var(--border); background:var(--input-bg); color:var(--text); cursor:pointer;}
 .btn-hoje{font-size:12.5px !important; padding:7px 16px !important; font-weight:800 !important; text-transform:uppercase; letter-spacing:.08em;
   color:var(--amber) !important;} /* fundo normal do botão; só a escrita em amarelo (no claro, um amarelo mais escuro para dar leitura) */
@@ -2052,9 +2056,9 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "7.9"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION = "8.0"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
 const APP_VERSION_DATA = "05/11/2026";
-const APP_VERSION_DESC = "Editar parcela recorrente: replicar o novo valor nas próximas ou em todas as parcelas em aberto";
+const APP_VERSION_DESC = "Contas a Pagar: ordenar clicando nos títulos das colunas (Descrição, Vencimento, Valor)";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
   if (badge) {
@@ -5587,7 +5591,7 @@ function excluirCategoria(cat) {
 let _cpMesFiltro = null; // início do período "YYYY-MM" ou "" pra todos os meses
 let _cpMesFimFiltro = null; // fim do período "YYYY-MM" (vazio = só o mês de início)
 let _cpStatusFiltro = ""; // "" | "naopago" | "vencido" | "aberto" | "pago"
-let _cpOrdem = "venc_asc"; // venc_asc | venc_desc | valor_asc | valor_desc
+let _cpOrdem = "venc_asc"; // venc_asc | venc_desc | valor_asc | valor_desc | desc_asc | desc_desc
 
 async function renderContasPagarView(container) {
   const categorias = await DB.getAll("categorias");
@@ -5633,7 +5637,9 @@ async function renderContasPagarView(container) {
     el("option", { value: "venc_asc" }, "Vencimento: mais antigo"),
     el("option", { value: "venc_desc" }, "Vencimento: mais recente"),
     el("option", { value: "valor_asc" }, "Valor: menor para maior"),
-    el("option", { value: "valor_desc" }, "Valor: maior para menor")
+    el("option", { value: "valor_desc" }, "Valor: maior para menor"),
+    el("option", { value: "desc_asc" }, "Descrição: A a Z"),
+    el("option", { value: "desc_desc" }, "Descrição: Z a A")
   ]);
   selOrdem.value = _cpOrdem;
   grupoOrdenar.appendChild(selOrdem);
@@ -5645,7 +5651,23 @@ async function renderContasPagarView(container) {
 
   const wrap = el("div", { class: "table-wrap" });
   const table = el("table", { class: "data-table" });
-  table.innerHTML = `<thead><tr><th>Tipo</th><th>Descrição</th><th>Categoria/Cartão</th><th>Vencimento</th><th class="num">Valor</th><th>Status</th><th>Pago em / conta</th><th></th></tr></thead>`;
+  // Cabeçalhos com setinha: clicar em Descrição, Vencimento ou Valor ordena (dentro de cada grupo); clicar de novo inverte
+  table.innerHTML = `<thead><tr><th>Tipo</th><th class="th-ordena" data-campo="desc" title="Ordenar por descrição">Descrição <span class="seta"></span></th><th>Categoria/Cartão</th><th class="th-ordena" data-campo="venc" title="Ordenar por vencimento">Vencimento <span class="seta"></span></th><th class="num th-ordena" data-campo="valor" title="Ordenar por valor">Valor <span class="seta"></span></th><th>Status</th><th>Pago em / conta</th><th></th></tr></thead>`;
+  const atualizarSetas = () => {
+    const [campo, dir] = _cpOrdem.split("_");
+    table.querySelectorAll(".th-ordena").forEach(th => {
+      const ativo = th.dataset.campo === campo;
+      th.classList.toggle("ativo", ativo);
+      th.querySelector(".seta").textContent = ativo ? (dir === "asc" ? "▲" : "▼") : "↕";
+    });
+  };
+  table.querySelector("thead").addEventListener("click", (ev) => {
+    const th = ev.target.closest(".th-ordena"); if (!th) return;
+    const [campo, dir] = _cpOrdem.split("_");
+    _cpOrdem = `${th.dataset.campo}_${campo === th.dataset.campo && dir === "asc" ? "desc" : "asc"}`;
+    selOrdem.value = _cpOrdem;
+    refresh();
+  });
   const tbody = el("tbody");
   table.appendChild(tbody);
   wrap.appendChild(table);
@@ -5741,12 +5763,17 @@ async function renderContasPagarView(container) {
     // Primeiro o grupo (vencidas, a vencer, pagas); dentro dele, a ordem escolhida.
     const porVenc = (a, b) => (a.vencimento || "").localeCompare(b.vencimento || "");
     const porValor = (a, b) => (Number(a.valor) || 0) - (Number(b.valor) || 0);
+    const semTags = (t) => String(t || "").replace(/<[^>]*>/g, "").replace(/🔁/g, "").trim();
+    const porDesc = (a, b) => semTags(a.descricao).localeCompare(semTags(b.descricao), "pt-BR", { sensitivity: "base", numeric: true });
     const criterio = {
       venc_asc: porVenc,
       venc_desc: (a, b) => porVenc(b, a),
       valor_asc: (a, b) => porValor(a, b) || porVenc(a, b),
-      valor_desc: (a, b) => porValor(b, a) || porVenc(a, b)
+      valor_desc: (a, b) => porValor(b, a) || porVenc(a, b),
+      desc_asc: (a, b) => porDesc(a, b) || porVenc(a, b),
+      desc_desc: (a, b) => porDesc(b, a) || porVenc(a, b)
     }[_cpOrdem] || porVenc;
+    atualizarSetas();
     itensConsolidados.sort((a, b) => (grupoOrdem(a) - grupoOrdem(b)) || criterio(a, b));
     let itensExibidos = itensConsolidados;
     if (_cpStatusFiltro === "pago") itensExibidos = itensExibidos.filter(i => i.pago);
