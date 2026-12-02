@@ -438,6 +438,9 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .th-ordena:hover{color:var(--text);}
 .th-ordena .seta{font-size:10px; opacity:.45; margin-left:3px;}
 .th-ordena.ativo .seta{opacity:1; color:var(--blue);}
+.cf-barra{height:8px; border-radius:6px; background:var(--bg-soft); overflow:hidden;}
+.cf-barra span{display:block; height:100%; border-radius:6px; background:var(--red); opacity:.75;}
+tr.cf-total td{border-top:2px solid var(--border);}
 .resumo-lista-cards .grid-cards{margin:0 0 14px;}
 .resumo-lista{display:flex; flex-wrap:wrap; align-items:center; gap:6px 18px; font-size:13px; color:var(--text-muted); margin:-4px 0 12px;}
 .resumo-lista b{color:var(--text);}
@@ -747,6 +750,9 @@ tbody tr[data-valor]{cursor:cell; user-select:none;}
       </button>
       <button class="nav-item" data-view="contasPagar">
         <span class="nav-ic">⏳</span> Contas a Pagar
+      </button>
+      <button class="nav-item" data-view="compromissos">
+        <span class="nav-ic">📅</span> Compromissos futuros
       </button>
       <button class="nav-item" data-view="pagamentosConta">
         <span class="nav-ic">🧾</span> Pagamentos por conta
@@ -1363,6 +1369,18 @@ function precarregarDados() {
     .forEach(st => { DB.getAll(st).catch(() => {}); });
 }
 
+// "Até o fim" no filtro de período: o fim vira o último mês que tem algo lançado.
+const MES_FIM = "9999-12";
+let _ultimoMesComDados = "";
+function anotarUltimoMes(store, linhas) {
+  let max = "";
+  const ver = (m) => { if (m && /^\d{4}-\d{2}$/.test(m) && m > max) max = m; };
+  if (store === "lancamentos") linhas.forEach(l => ver(l.mesReferencia || (l.data || "").slice(0, 7)));
+  else if (store === "parcelas") linhas.forEach(x => ver(x.mesReferencia));
+  else if (store === "contasPagar") linhas.forEach(c => ver((c.vencimento || "").slice(0, 7)));
+  else return;
+  if (max > _ultimoMesComDados) _ultimoMesComDados = max;
+}
 const DB = {
   async getAll(store) {
     if (!_workspaceAtual) throw new Error("Nenhum espaço de trabalho ativo");
@@ -1375,6 +1393,7 @@ const DB = {
       promessa.catch(() => { if (_CACHE_DB.get(chave) === entrada) _CACHE_DB.delete(chave); });
     }
     const linhas = await entrada.promessa;
+    anotarUltimoMes(store, linhas);
     // Cópia rasa de cada linha: as telas ordenam/alteram os resultados e isso
     // não pode contaminar o cache.
     return linhas.map(o => ({ ...o }));
@@ -2133,7 +2152,7 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "8.4"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION = "8.5"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
 const APP_VERSION_DATA = "02/12/2026";
 const APP_VERSION_DESC = "Filtro de período com \"Mês\" (um mês de uma vez) antes do \"de / até\", que vale quando preenchido";
 document.addEventListener("DOMContentLoaded", () => {
@@ -5823,9 +5842,8 @@ async function renderContasPagarView(container) {
     const hoje = todayISO();
 
     // Período escolhido (se só um lado estiver preenchido, vale só aquele mês; se estiver invertido, desinverte).
-    let perIni = _cpMesFiltro || _cpMesFimFiltro || "";
-    let perFim = _cpMesFimFiltro || _cpMesFiltro || "";
-    if (perIni && perFim && perIni > perFim) [perIni, perFim] = [perFim, perIni];
+    const perCP = normalizarPeriodo(_cpMesFiltro, _cpMesFimFiltro);
+    const perIni = perCP.ini, perFim = perCP.fim;
     const bateMes = (mesRef) => !perIni || (!!mesRef && mesRef >= perIni && mesRef <= perFim);
     const bateMesPorData = (dataISO) => !perIni || (!!dataISO && bateMes(dataISO.slice(0, 7)));
 
@@ -6203,6 +6221,146 @@ async function coletarPagamentosPorConta() {
     out.push({ data: p.data, valor: Number(p.valorPago) || 0, conta: (p.pagoDe || "").trim(), descricao: `Fatura ${cartao ? cartao.nome : ""} (${mesRefLabel(p.mesReferencia)})`, tipo: "Fatura", abrir: () => abrirVerPagamento("fatura", fat) });
   });
   return out;
+}
+
+/* ---------- Compromissos futuros ----------
+   Tudo que ainda falta pagar a partir de um mês, até o último lançamento:
+   despesas, contas a pagar e faturas de cartão. Mostra mês a mês e o que é cada dívida. */
+let _cfIni = null;
+async function renderCompromissosView(container) {
+  if (_cfIni === null) _cfIni = currentMesRef();
+  container.appendChild(el("span", { class: "module-badge" }, "Compromissos futuros"));
+  const panel = el("div", { class: "panel" });
+  panel.appendChild(el("div", { class: "panel-header" }, [el("h2", {}, "Quanto eu devo daqui pra frente")]));
+  panel.appendChild(el("p", { class: "section-note", style: "margin-top:-4px;" }, "Soma o que ainda falta pagar (despesas, contas a pagar e faturas de cartão) a partir do mês escolhido até o último lançamento. Só entra o que já está lançado: uma conta recorrente sem prazo aparece até o último mês já gerado."));
+  const filtros = el("div", { class: "filtro-linha", style: "display:flex; align-items:center; gap:8px; margin-bottom:14px; flex-wrap:wrap;" });
+  filtros.appendChild(el("label", { style: "font-size:12.5px; color:var(--text-muted); margin:0;" }, "A partir de:"));
+  const inIni = criarSeletorMes(_cfIni, "A partir de");
+  filtros.appendChild(inIni);
+  filtros.appendChild(el("button", { class: "btn-secondary btn-hoje", type: "button", title: "A partir do mês atual",
+    onclick: () => { _cfIni = currentMesRef(); inIni.value = _cfIni; refresh(); } }, "Hoje"));
+  filtros.appendChild(el("button", { class: "btn-secondary", style: "font-size:12px; padding:6px 10px;", title: "A partir do mês que vem",
+    onclick: () => { const [y, m] = currentMesRef().split("-").map(Number); const d = new Date(y, m, 1); _cfIni = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; inIni.value = _cfIni; refresh(); } }, "Do mês que vem"));
+  inIni.addEventListener("change", () => { _cfIni = inIni.value || currentMesRef(); refresh(); });
+  panel.appendChild(filtros);
+  const cardsWrap = el("div", { style: "margin-bottom:16px;" });
+  panel.appendChild(cardsWrap);
+  container.appendChild(panel);
+
+  // Mês a mês
+  const pMes = el("div", { class: "panel" });
+  pMes.appendChild(el("div", { class: "panel-header" }, [el("h2", {}, "Mês a mês")]));
+  const tMes = el("table", { class: "data-table" });
+  tMes.innerHTML = `<thead><tr><th>Mês</th><th class="num">Despesas</th><th class="num">Contas a pagar</th><th class="num">Cartões</th><th class="num">Total do mês</th><th style="width:22%"></th><th class="num">Falta depois deste mês</th></tr></thead><tbody></tbody>`;
+  const wMes = el("div", { class: "table-wrap" }); wMes.appendChild(tMes); pMes.appendChild(wMes);
+  container.appendChild(pMes);
+
+  // O que é cada dívida
+  const pDiv = el("div", { class: "panel" });
+  pDiv.appendChild(el("div", { class: "panel-header" }, [el("h2", {}, "O que eu devo")]));
+  const tDiv = el("table", { class: "data-table" });
+  tDiv.innerHTML = `<thead><tr><th>Descrição</th><th>Tipo</th><th class="num">Faltam</th><th>Próximo</th><th>Último</th><th class="num">Valor por mês</th><th class="num">Total que falta</th></tr></thead><tbody></tbody>`;
+  const wDiv = el("div", { class: "table-wrap" }); wDiv.appendChild(tDiv); pDiv.appendChild(wDiv);
+  container.appendChild(pDiv);
+  const COLS_CF = [{ col: 0, tipo: "texto" }, { col: 1, tipo: "texto" }, { col: 2, tipo: "num" }, { col: 3, tipo: "data" }, { col: 4, tipo: "data" }, { col: 5, tipo: "num" }, { col: 6, tipo: "num" }];
+  ativarOrdenacaoTabela(tDiv, "compromissos", COLS_CF);
+
+  async function refresh() {
+    const ini = _cfIni;
+    const [lancs, contasP, parcelas, cartoes, faturas] = await Promise.all([
+      DB.getAll("lancamentos"), DB.getAll("contasPagar"), DB.getAll("parcelas"), DB.getAll("cartoes"), calcularFaturas({})
+    ]);
+    const norm = (t) => String(t || "").trim().toLowerCase();
+    const itens = []; // { mes, valor, tipo, chave, nome, data, total }
+    lancs.forEach(l => {
+      if (l.tipo !== "despesa" || l.isTransferencia || l.obs === "Pagamento de conta a pagar") return;
+      const mes = mesEfetivoDoLancamento(l) || (l.data || "").slice(0, 7);
+      const resta = valorRestante(l);
+      if (!mes || mes < ini || resta <= 0.004) return;
+      itens.push({ mes, valor: resta, tipo: "Despesa", chave: l.recorrenciaId ? "r:" + l.recorrenciaId : "d:" + norm(l.descricao),
+        nome: l.descricao || "(sem descrição)", data: l.data, total: l.totalParcelas || null, numero: l.numero || null, semPrazo: !!l.recorrenciaSemPrazo });
+    });
+    contasP.forEach(c => {
+      const mes = (c.vencimento || "").slice(0, 7);
+      const resta = valorRestante(c);
+      if (c.status === "Pago" || !mes || mes < ini || resta <= 0.004) return;
+      itens.push({ mes, valor: resta, tipo: "Conta a pagar", chave: "cp:" + norm(c.descricao), nome: c.descricao || "(sem descrição)", data: c.vencimento });
+    });
+    const faturasFut = faturas.filter(f => f.status !== "Crédito" && f.saldoDevedor > 0.005 && f.vencISO.slice(0, 7) >= ini);
+    const faturaPaga = new Set(faturas.filter(f => f.saldoDevedor <= 0.005).map(f => f.cartaoId + "|" + f.mesReferencia));
+    // Detalhe do cartão: cada compra parcelada (as faturas são a soma delas)
+    const itensCartao = [];
+    parcelas.forEach(pc => {
+      if (!pc.mesReferencia || pc.mesReferencia < ini || faturaPaga.has(pc.cartaoId + "|" + pc.mesReferencia) || !(pc.valor > 0)) return;
+      const cartao = cartoes.find(c => c.id === pc.cartaoId);
+      const dia = String(cartao?.diaVencimento || 10).padStart(2, "0");
+      itensCartao.push({ mes: pc.mesReferencia, valor: pc.valor, tipo: "Cartão " + (cartao?.nome || ""), chave: "pc:" + pc.cartaoId + "|" + norm(pc.descricao) + "|" + (pc.totalParcelas || ""),
+        nome: pc.descricao || "(compra)", data: `${pc.mesReferencia}-${dia}`, total: pc.totalParcelas || null, numero: pc.numero || null });
+    });
+
+    // --- mês a mês ---
+    const porMes = {};
+    const add = (mes, campo, v) => { (porMes[mes] = porMes[mes] || { d: 0, cp: 0, c: 0 })[campo] += v; };
+    itens.forEach(i => add(i.mes, i.tipo === "Despesa" ? "d" : "cp", i.valor));
+    faturasFut.forEach(f => add(f.vencISO.slice(0, 7), "c", f.saldoDevedor));
+    const meses = Object.keys(porMes).sort();
+    const totalMes = (m) => porMes[m].d + porMes[m].cp + porMes[m].c;
+    const totalGeral = meses.reduce((s, m) => s + totalMes(m), 0);
+    const maior = meses.reduce((mx, m) => (!mx || totalMes(m) > totalMes(mx)) ? m : mx, "");
+    const ultimo = meses[meses.length - 1] || "";
+
+    cardsWrap.innerHTML = "";
+    const grid = el("div", { class: "grid-cards" });
+    grid.appendChild(kpiCard("Total que falta pagar", fmtMoney(totalGeral), meses.length ? `${mesRefLabel(ini)} até ${mesRefLabel(ultimo)}` : `A partir de ${mesRefLabel(ini)}`, "neg"));
+    grid.appendChild(kpiCard("Meses com contas", String(meses.length), meses.length ? `Média de ${fmtMoney(totalGeral / meses.length)} por mês` : "", ""));
+    grid.appendChild(kpiCard("Mês mais pesado", maior ? fmtMoney(totalMes(maior)) : "—", maior ? mesRefLabel(maior) : "", "warn"));
+    grid.appendChild(kpiCard("Último compromisso", ultimo ? mesRefLabel(ultimo) : "—", ultimo ? `Fim das contas lançadas` : "Nada lançado", "info"));
+    cardsWrap.appendChild(grid);
+
+    const tbM = tMes.querySelector("tbody"); tbM.innerHTML = "";
+    if (!meses.length) tbM.innerHTML = `<tr class="empty-row"><td colspan="7">Nada a pagar a partir de ${mesRefLabel(ini)}.</td></tr>`;
+    const maxMes = maior ? totalMes(maior) : 1;
+    let falta = totalGeral;
+    meses.forEach(m => {
+      const t = totalMes(m); falta -= t;
+      const tr = el("tr");
+      tr.innerHTML = `<td>${mesRefLabel(m)}</td><td class="num">${porMes[m].d ? fmtMoney(porMes[m].d) : "—"}</td><td class="num">${porMes[m].cp ? fmtMoney(porMes[m].cp) : "—"}</td><td class="num">${porMes[m].c ? fmtMoney(porMes[m].c) : "—"}</td><td class="num money neg"><b>${fmtMoney(t)}</b></td><td><div class="cf-barra"><span style="width:${Math.max(2, Math.round(t / maxMes * 100))}%"></span></div></td><td class="num" style="color:var(--text-muted)">${fmtMoney(Math.max(0, falta))}</td>`;
+      tbM.appendChild(tr);
+    });
+    if (meses.length) { const tr = el("tr", { "data-fixa": "1", class: "cf-total" }); tr.innerHTML = `<td><b>Total</b></td><td class="num">${fmtMoney(meses.reduce((s, m) => s + porMes[m].d, 0))}</td><td class="num">${fmtMoney(meses.reduce((s, m) => s + porMes[m].cp, 0))}</td><td class="num">${fmtMoney(meses.reduce((s, m) => s + porMes[m].c, 0))}</td><td class="num money neg"><b>${fmtMoney(totalGeral)}</b></td><td></td><td></td>`; tbM.appendChild(tr); }
+
+    // --- o que é cada dívida ---
+    const grupos = {};
+    [...itens, ...itensCartao].forEach(i => {
+      const g = grupos[i.chave] = grupos[i.chave] || { nome: i.nome, tipo: i.tipo, itens: [], total: i.total, semPrazo: i.semPrazo };
+      g.itens.push(i);
+    });
+    const tbD = tDiv.querySelector("tbody"); tbD.innerHTML = "";
+    const lista = Object.values(grupos).map(g => {
+      g.itens.sort((a, b) => (a.data || a.mes).localeCompare(b.data || b.mes));
+      g.soma = g.itens.reduce((s, i) => s + i.valor, 0);
+      return g;
+    }).sort((a, b) => b.soma - a.soma);
+    if (!lista.length) tbD.innerHTML = `<tr class="empty-row"><td colspan="7">Nenhuma dívida a partir de ${mesRefLabel(ini)}.</td></tr>`;
+    const dataTxt = (i) => i.data && i.data.length === 10 ? fmtDate(i.data) : mesRefLabel(i.mes);
+    lista.forEach(g => {
+      const n = g.itens.length, prim = g.itens[0], ult = g.itens[n - 1];
+      const valores = [...new Set(g.itens.map(i => i.valor.toFixed(2)))];
+      const faltam = g.semPrazo ? `${n} <span class="badge lilas" title="Recorrência sem prazo: conta só os meses já gerados">sem prazo</span>` : (g.total ? `${n} <span style="color:var(--text-muted); font-size:12px;">(${prim.numero && ult.numero ? (prim.numero === ult.numero ? `${prim.numero}ª` : `${prim.numero}ª a ${ult.numero}ª`) + " " : ""}de ${g.total})</span>` : String(n));
+      const tr = el("tr");
+      tr.innerHTML = `<td>${escaparTexto(g.nome)}</td><td><span class="badge ${g.tipo.startsWith("Cartão") ? "blue" : g.tipo === "Conta a pagar" ? "lilas" : ""}">${escaparTexto(g.tipo)}</span></td><td class="num">${faltam}</td><td>${dataTxt(prim)}</td><td>${dataTxt(ult)}</td><td class="num">${valores.length === 1 ? fmtMoney(prim.valor) : "varia"}</td><td class="num money neg"><b>${fmtMoney(g.soma)}</b></td>`;
+      tbD.appendChild(tr);
+    });
+    const somaCartaoDetalhe = itensCartao.reduce((s, i) => s + i.valor, 0), somaFaturas = faturasFut.reduce((s, f) => s + f.saldoDevedor, 0);
+    if (lista.length) {
+      const tr = el("tr", { "data-fixa": "1", class: "cf-total" });
+      const soma = lista.reduce((s, g) => s + g.soma, 0);
+      tr.innerHTML = `<td colspan="6"><b>Total</b>${Math.abs(somaCartaoDetalhe - somaFaturas) > 0.05 ? ` <span style="color:var(--text-muted); font-size:12px;">(faturas com pagamento parcial: o detalhe do cartão mostra as compras inteiras)</span>` : ""}</td><td class="num money neg"><b>${fmtMoney(soma)}</b></td>`;
+      tbD.appendChild(tr);
+    }
+    ordenarLinhasTabela(tDiv, "compromissos", COLS_CF);
+  }
+  await refresh();
 }
 
 async function renderPagamentosContaView(container) {
@@ -7304,6 +7462,8 @@ function relDataBR(iso) {
 // Se só um lado estiver preenchido, vale só aquele mês; se estiver invertido, desinverte.
 function normalizarPeriodo(ini, fim) {
   let a = ini || fim || "", b = fim || ini || "";
+  if (a === MES_FIM) a = currentMesRef();
+  if (b === MES_FIM) b = [_ultimoMesComDados, a, currentMesRef()].filter(Boolean).sort().pop();
   if (a && b && a > b) [a, b] = [b, a];
   return { ini: a, fim: b };
 }
@@ -7314,12 +7474,14 @@ function rotuloPeriodo(ini, fim) {
 // Escolha de mês com duas listas (mês e ano), no lugar do campo de mês do navegador,
 // em que era difícil trocar o ano. Funciona como um campo: .value = "AAAA-MM" (ou "")
 // e avisa com o evento "change".
-function criarSeletorMes(valor, titulo) {
+function criarSeletorMes(valor, titulo, { ateFim = false } = {}) {
   const anoAtual = new Date().getFullYear();
   const wrap = el("span", { class: "seletor-mes", title: titulo || "" });
   const selMes = el("select", { "aria-label": (titulo || "Mês") + " — mês" });
   const selAno = el("select", { "aria-label": (titulo || "Mês") + " — ano" });
-  selMes.innerHTML = `<option value="">Mês</option>` + MESES_PT.map((m, i) => `<option value="${String(i + 1).padStart(2, "0")}">${m}</option>`).join("");
+  selMes.innerHTML = `<option value="">Mês</option>` + MESES_PT.map((m, i) => `<option value="${String(i + 1).padStart(2, "0")}">${m}</option>`).join("")
+    + (ateFim ? `<option value="fim">Até o fim</option>` : "");
+  const ajustarAno = () => { selAno.style.display = selMes.value === "fim" ? "none" : ""; };
   const preencherAnos = (extra) => {
     const anos = new Set();
     for (let a = anoAtual - 6; a <= anoAtual + 4; a++) anos.add(a);
@@ -7327,17 +7489,19 @@ function criarSeletorMes(valor, titulo) {
     selAno.innerHTML = `<option value="">Ano</option>` + [...anos].sort((a, b) => a - b).map(a => `<option value="${a}">${a}</option>`).join("");
   };
   const definir = (v) => {
+    if (ateFim && v === MES_FIM) { preencherAnos(); selAno.value = ""; selMes.value = "fim"; ajustarAno(); return; }
     const [a, m] = (v || "").split("-");
     preencherAnos(a);
     selAno.value = a || ""; selMes.value = m || "";
+    ajustarAno();
   };
   definir(valor);
   Object.defineProperty(wrap, "value", {
-    get: () => (selAno.value && selMes.value) ? `${selAno.value}-${selMes.value}` : "",
+    get: () => selMes.value === "fim" ? MES_FIM : (selAno.value && selMes.value) ? `${selAno.value}-${selMes.value}` : "",
     set: (v) => definir(v)
   });
   const avisar = () => wrap.dispatchEvent(new Event("change"));
-  selMes.addEventListener("change", () => { if (selMes.value && !selAno.value) selAno.value = String(anoAtual); avisar(); });
+  selMes.addEventListener("change", () => { ajustarAno(); if (selMes.value && selMes.value !== "fim" && !selAno.value) selAno.value = String(anoAtual); avisar(); });
   selAno.addEventListener("change", () => {
     if (selAno.value && !selMes.value) selMes.value = String(new Date().getMonth() + 1).padStart(2, "0");
     avisar();
@@ -7352,7 +7516,7 @@ function criarCamposPeriodo(container, { ini, fim, aoMudar }) {
   const rot = (t, extra) => el("label", { style: "font-size:12.5px; color:var(--text-muted); margin:0;" + (extra || "") }, t);
   const inMes = criarSeletorMes("", "Mês");
   const inIni = criarSeletorMes("", "Mês inicial");
-  const inFim = criarSeletorMes("", "Mês final");
+  const inFim = criarSeletorMes("", "Mês final", { ateFim: true });
   const mostrar = (a, b) => {
     const umMes = !!a && (a === b || !b);
     inMes.value = umMes ? a : ""; inIni.value = umMes ? "" : (a || ""); inFim.value = umMes ? "" : (b || "");
@@ -7367,6 +7531,8 @@ function criarCamposPeriodo(container, { ini, fim, aoMudar }) {
   inMes.addEventListener("change", () => { inIni.value = ""; inFim.value = ""; aoMudar(inMes.value, inMes.value); });
   const mudouIntervalo = () => {
     if (!inIni.value && !inFim.value) { aoMudar(inMes.value, inMes.value); return; }
+    // "Até o fim" sem o "de": começa no mês atual
+    if (inFim.value === MES_FIM && !inIni.value) inIni.value = inMes.value || currentMesRef();
     inMes.value = "";
     aoMudar(inIni.value || inFim.value, inFim.value || inIni.value);
   };
@@ -9904,6 +10070,7 @@ const VIEW_TITLES = {
   categorias: "Categorias",
   contasPagar: "Contas a Pagar",
   pagamentosConta: "Pagamentos por conta",
+  compromissos: "Compromissos futuros",
   contasReceber: "Contas a Receber",
   relatorios: "Relatórios",
   combustivel: "Combustível",
@@ -9917,7 +10084,7 @@ const VIEW_TITLES = {
 const VIEW_ICONS = {
   dashboard: "◻", lancamentos: "✚", receitas: "↗", despesas: "↘",
   cartoes: "▤", faturas: "▦", importacao: "⇩", contasBancarias: "▥", categorias: "≡",
-  contasPagar: "⏳", pagamentosConta: "🧾", contasReceber: "◈", combustivel: "⛽", notas: "📝",
+  contasPagar: "⏳", compromissos: "📅", pagamentosConta: "🧾", contasReceber: "◈", combustivel: "⛽", notas: "📝",
   relatorios: "▥", configuracoes: "⚙", seguranca: "🛡", calculadora: "🧮", ajuda: "❓"
 };
 
@@ -9933,6 +10100,7 @@ const VIEW_RENDERERS = {
   categorias: renderCategoriasView,
   contasPagar: renderContasPagarView,
   pagamentosConta: renderPagamentosContaView,
+  compromissos: renderCompromissosView,
   contasReceber: renderContasReceberView,
   relatorios: renderRelatoriosView,
   combustivel: renderCombustivelView,
@@ -9980,6 +10148,7 @@ const App = {
       await comTimeout(runSeedIfNeeded(), 15000, "Tempo esgotado ao preparar sua conta. Verifique sua conexão e recarregue a página.");
       await comTimeout(carregarConfig(), 15000, "Tempo esgotado ao carregar suas configurações. Verifique sua conexão e recarregue a página.");
       await comTimeout(corrigirReceitasFuturas(), 15000, "Tempo esgotado ao conferir as receitas futuras.").catch(() => {});
+      Promise.all(["parcelas", "contasPagar"].map(st => DB.getAll(st))).catch(() => {});
       this.dbReady = true;
       precarregarDados();
       await this.navigate("dashboard");
