@@ -438,6 +438,7 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .th-ordena:hover{color:var(--text);}
 .th-ordena .seta{font-size:10px; opacity:.45; margin-left:3px;}
 .th-ordena.ativo .seta{opacity:1; color:var(--blue);}
+.resumo-lista-cards .grid-cards{margin:0 0 14px;}
 .resumo-lista{display:flex; flex-wrap:wrap; align-items:center; gap:6px 18px; font-size:13px; color:var(--text-muted); margin:-4px 0 12px;}
 .resumo-lista b{color:var(--text);}
 .resumo-lista b.money{font-weight:700;}
@@ -4807,7 +4808,7 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
       el("button", { class: "btn-accent", onclick: () => abrirNovoLancamento(addTipo) }, addLabel)
     ])
   ]));
-  const resumoLista = el("div", { class: "resumo-lista" });
+  const resumoLista = el("div", { class: "resumo-lista-cards" });
   panel.appendChild(resumoLista);
   const wrap = el("div", { class: "table-wrap" });
   const table = el("table", { class: "data-table" });
@@ -4968,11 +4969,30 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
       const soma = (arr, f = (l) => l.valor) => arr.reduce((s, l) => s + (Number(f(l)) || 0), 0);
       const recR = soma(rec.filter(l => l.status === "Recebido"));
       const pagD = soma(desp.filter(l => l.tipo === "despesa"), valorJaPago) + soma(desp.filter(l => l.tipo === "compra_cartao"));
-      const partes = [];
-      if (rec.length) partes.push(`<span><b>${rec.length}</b> receita(s) · total <b class="money info">${fmtMoney(soma(rec))}</b> · recebido ${fmtMoney(recR)} · pendente ${fmtMoney(soma(rec) - recR)}</span>`);
-      if (desp.length) partes.push(`<span><b>${desp.length}</b> despesa(s) · total <b class="money neg">${fmtMoney(soma(desp))}</b>${tipos.includes("despesa") && !incluirCartao ? ` · pago ${fmtMoney(pagD)} · em aberto ${fmtMoney(soma(desp) - pagD)}` : ""}</span>`);
-      if (rec.length && desp.length) { const sd = soma(rec) - soma(desp); partes.push(`<span>saldo <b class="money ${sd >= 0 ? "info" : "neg"}">${fmtMoney(sd)}</b></span>`); }
-      resumoLista.innerHTML = partes.length ? `${per ? `<span class="badge blue">${rotuloPer(selPv.value, per)}</span>` : ""}${partes.join("")}` : "";
+      const rotPer = per ? rotuloPer(selPv.value, per) : "Todo o período";
+      const totRec = soma(rec), totDesp = soma(desp);
+      const grid = el("div", { class: "grid-cards" });
+      const soReceita = tipos.length === 1 && tipos[0] === "receita";
+      const soDespesa = !tipos.includes("receita");
+      if (soReceita) {
+        const atrasoRec = soma(rec.filter(l => l.status !== "Recebido" && l.data && l.data < hojeLista));
+        grid.appendChild(kpiCard(per === "mes" ? "Receitas do mês" : "Receitas do período", fmtMoney(totRec), `${rotPer} · ${rec.length} lançamento(s)`, "info"));
+        grid.appendChild(kpiCard("Já recebido", fmtMoney(recR), "", "pos"));
+        grid.appendChild(kpiCard("A receber", fmtMoney(totRec - recR), "", totRec - recR > 0 ? "info" : "pos"));
+        grid.appendChild(kpiCard("Em atraso", fmtMoney(atrasoRec), "Pendentes com data já passada", atrasoRec > 0 ? "warn" : "pos"));
+      } else if (soDespesa) {
+        const vencD = soma(desp.filter(l => l.tipo === "despesa" && despesaVencida(l)), valorRestante);
+        grid.appendChild(kpiCard(per === "mes" ? "Despesas do mês" : "Despesas do período", fmtMoney(totDesp), `${rotPer} · ${desp.length} lançamento(s)`, "neg"));
+        grid.appendChild(kpiCard("Já pago", fmtMoney(pagD), "", "pos"));
+        grid.appendChild(kpiCard("Em aberto", fmtMoney(Math.max(0, totDesp - pagD)), "", totDesp - pagD > 0.004 ? "warn" : "pos"));
+        grid.appendChild(kpiCard("Vencido", fmtMoney(vencD), "Em atraso, falta pagar", vencD > 0 ? "neg" : "pos"));
+      } else {
+        const sd = totRec - totDesp;
+        grid.appendChild(kpiCard("Receitas", fmtMoney(totRec), `recebido ${fmtMoney(recR)}`, "info"));
+        grid.appendChild(kpiCard("Despesas", fmtMoney(totDesp), `pago ${fmtMoney(pagD)}`, "neg"));
+        grid.appendChild(kpiCard("Saldo", fmtMoney(sd), rotPer, sd >= 0 ? "info" : "neg"));
+      }
+      resumoLista.innerHTML = ""; resumoLista.appendChild(grid);
     }
     ativarSomaArrastar(tbody, {
       onExcluir: (ids, limparSelecao) => {
