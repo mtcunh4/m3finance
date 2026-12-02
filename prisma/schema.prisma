@@ -121,6 +121,7 @@ model config {
   corDestaque  String?    @default("#1d4ed8")
   tema         String?
   contasPagamento Json?
+  compromissosClasse Json?
   updated_at   DateTime?  @default(now()) @db.Timestamptz(6)
   workspace_id String     @unique @db.Uuid
   usuarios     usuarios?  @relation(fields: [user_id], references: [id], onUpdate: NoAction)
