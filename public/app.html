@@ -441,6 +441,8 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .cf-barra{height:8px; border-radius:6px; background:var(--bg-soft); overflow:hidden;}
 .cf-barra span{display:block; height:100%; border-radius:6px; background:var(--red); opacity:.75;}
 tr.cf-total td{border-top:2px solid var(--border);}
+select.cf-classe{font-size:12px; padding:5px 8px; border-radius:8px; background:var(--input-bg); color:var(--text); border:1px solid var(--border); width:auto;}
+.cf-tabela td.num{white-space:nowrap;}
 .resumo-lista-cards .grid-cards{margin:0 0 14px;}
 .resumo-lista{display:flex; flex-wrap:wrap; align-items:center; gap:6px 18px; font-size:13px; color:var(--text-muted); margin:-4px 0 12px;}
 .resumo-lista b{color:var(--text);}
@@ -6225,23 +6227,46 @@ async function coletarPagamentosPorConta() {
 
 /* ---------- Compromissos futuros ----------
    Tudo que ainda falta pagar a partir de um mês, até o último lançamento:
-   despesas, contas a pagar e faturas de cartão. Mostra mês a mês e o que é cada dívida. */
+   despesas, contas a pagar e faturas de cartão. Mostra mês a mês e o que é cada dívida.
+   Cada dívida tem uma classe: cartão, parcelado (financiamento), fixa (Unimed, aluguel…) ou avulsa.
+   O usuário pode corrigir a classe; a escolha fica em APP_CONFIG.compromissosClasse. */
 let _cfIni = null;
+let _cfMostrar = "";
+const CF_CLASSES = {
+  cartao: { nome: "Cartão", badge: "blue" },
+  parcelado: { nome: "Financiamento / parcelado", badge: "lilas" },
+  fixa: { nome: "Conta fixa", badge: "amber" },
+  avulsa: { nome: "Avulsa", badge: "" }
+};
+function cfClassesSalvas() { const c = APP_CONFIG.compromissosClasse; return (c && typeof c === "object" && !Array.isArray(c)) ? c : {}; }
 async function renderCompromissosView(container) {
   if (_cfIni === null) _cfIni = currentMesRef();
   container.appendChild(el("span", { class: "module-badge" }, "Compromissos futuros"));
   const panel = el("div", { class: "panel" });
   panel.appendChild(el("div", { class: "panel-header" }, [el("h2", {}, "Quanto eu devo daqui pra frente")]));
-  panel.appendChild(el("p", { class: "section-note", style: "margin-top:-4px;" }, "Soma o que ainda falta pagar (despesas, contas a pagar e faturas de cartão) a partir do mês escolhido até o último lançamento. Só entra o que já está lançado: uma conta recorrente sem prazo aparece até o último mês já gerado."));
+  panel.appendChild(el("p", { class: "section-note", style: "margin-top:-4px;" }, "Soma o que ainda falta pagar a partir do mês escolhido até o último lançamento. Só entra o que já está lançado. Em \"O que eu devo\" você pode marcar o que é conta fixa (Unimed, aluguel…) para separar dos financiamentos."));
   const filtros = el("div", { class: "filtro-linha", style: "display:flex; align-items:center; gap:8px; margin-bottom:14px; flex-wrap:wrap;" });
-  filtros.appendChild(el("label", { style: "font-size:12.5px; color:var(--text-muted); margin:0;" }, "A partir de:"));
+  const rot = (t, extra) => el("label", { style: "font-size:12.5px; color:var(--text-muted); margin:0;" + (extra || "") }, t);
+  filtros.appendChild(rot("A partir de:"));
   const inIni = criarSeletorMes(_cfIni, "A partir de");
   filtros.appendChild(inIni);
   filtros.appendChild(el("button", { class: "btn-secondary btn-hoje", type: "button", title: "A partir do mês atual",
     onclick: () => { _cfIni = currentMesRef(); inIni.value = _cfIni; refresh(); } }, "Hoje"));
   filtros.appendChild(el("button", { class: "btn-secondary", style: "font-size:12px; padding:6px 10px;", title: "A partir do mês que vem",
     onclick: () => { const [y, m] = currentMesRef().split("-").map(Number); const d = new Date(y, m, 1); _cfIni = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; inIni.value = _cfIni; refresh(); } }, "Do mês que vem"));
+  filtros.appendChild(rot("Mostrar:", " margin-left:8px;"));
+  const selMostrar = el("select", {}, [
+    el("option", { value: "" }, "Tudo"),
+    el("option", { value: "cartao,parcelado" }, "Só cartões e financiamentos"),
+    el("option", { value: "cartao" }, "Só cartões"),
+    el("option", { value: "parcelado" }, "Só financiamentos / parcelados"),
+    el("option", { value: "fixa" }, "Só contas fixas"),
+    el("option", { value: "cartao,parcelado,avulsa" }, "Tudo, menos contas fixas")
+  ]);
+  selMostrar.value = _cfMostrar;
+  filtros.appendChild(selMostrar);
   inIni.addEventListener("change", () => { _cfIni = inIni.value || currentMesRef(); refresh(); });
+  selMostrar.addEventListener("change", () => { _cfMostrar = selMostrar.value; refresh(); });
   panel.appendChild(filtros);
   const cardsWrap = el("div", { style: "margin-bottom:16px;" });
   panel.appendChild(cardsWrap);
@@ -6251,88 +6276,111 @@ async function renderCompromissosView(container) {
   const pMes = el("div", { class: "panel" });
   pMes.appendChild(el("div", { class: "panel-header" }, [el("h2", {}, "Mês a mês")]));
   const tMes = el("table", { class: "data-table" });
-  tMes.innerHTML = `<thead><tr><th>Mês</th><th class="num">Despesas</th><th class="num">Contas a pagar</th><th class="num">Cartões</th><th class="num">Total do mês</th><th style="width:22%"></th><th class="num">Falta depois deste mês</th></tr></thead><tbody></tbody>`;
+  tMes.innerHTML = `<thead><tr><th>Mês</th><th class="num">Cartões</th><th class="num">Financiamentos</th><th class="num">Contas fixas</th><th class="num">Avulsas</th><th class="num">Total do mês</th><th style="width:18%"></th><th class="num">Falta depois deste mês</th></tr></thead><tbody></tbody>`;
   const wMes = el("div", { class: "table-wrap" }); wMes.appendChild(tMes); pMes.appendChild(wMes);
   container.appendChild(pMes);
 
   // O que é cada dívida
   const pDiv = el("div", { class: "panel" });
   pDiv.appendChild(el("div", { class: "panel-header" }, [el("h2", {}, "O que eu devo")]));
-  const tDiv = el("table", { class: "data-table" });
-  tDiv.innerHTML = `<thead><tr><th>Descrição</th><th>Tipo</th><th class="num">Faltam</th><th>Próximo</th><th>Último</th><th class="num">Valor por mês</th><th class="num">Total que falta</th></tr></thead><tbody></tbody>`;
+  const tDiv = el("table", { class: "data-table cf-tabela" });
+  tDiv.innerHTML = `<thead><tr><th>Descrição</th><th>Tipo</th><th class="num">Faltam</th><th>Próximo</th><th>Último</th><th class="num">Valor por mês</th><th class="num">Total que falta</th><th>Classificar</th></tr></thead><tbody></tbody>`;
   const wDiv = el("div", { class: "table-wrap" }); wDiv.appendChild(tDiv); pDiv.appendChild(wDiv);
   container.appendChild(pDiv);
   const COLS_CF = [{ col: 0, tipo: "texto" }, { col: 1, tipo: "texto" }, { col: 2, tipo: "num" }, { col: 3, tipo: "data" }, { col: 4, tipo: "data" }, { col: 5, tipo: "num" }, { col: 6, tipo: "num" }];
   ativarOrdenacaoTabela(tDiv, "compromissos", COLS_CF);
 
+  async function classificar(chave, classe) {
+    const novo = { ...cfClassesSalvas() };
+    if (classe) novo[chave] = classe; else delete novo[chave];
+    try { await salvarConfig({ compromissosClasse: novo }); }
+    catch (e) { showToast("Não consegui salvar a classificação: " + (e.message || e), "error"); return; }
+    refresh();
+  }
+
   async function refresh() {
     const ini = _cfIni;
+    const mostrar = _cfMostrar ? _cfMostrar.split(",") : null;
+    const salvas = cfClassesSalvas();
     const [lancs, contasP, parcelas, cartoes, faturas] = await Promise.all([
       DB.getAll("lancamentos"), DB.getAll("contasPagar"), DB.getAll("parcelas"), DB.getAll("cartoes"), calcularFaturas({})
     ]);
     const norm = (t) => String(t || "").trim().toLowerCase();
-    const itens = []; // { mes, valor, tipo, chave, nome, data, total }
+    const itens = []; // { mes, valor, tipo, chave, nome, data, total, numero, classe }
     lancs.forEach(l => {
       if (l.tipo !== "despesa" || l.isTransferencia || l.obs === "Pagamento de conta a pagar") return;
       const mes = mesEfetivoDoLancamento(l) || (l.data || "").slice(0, 7);
       const resta = valorRestante(l);
       if (!mes || mes < ini || resta <= 0.004) return;
-      itens.push({ mes, valor: resta, tipo: "Despesa", chave: l.recorrenciaId ? "r:" + l.recorrenciaId : "d:" + norm(l.descricao),
-        nome: l.descricao || "(sem descrição)", data: l.data, total: l.totalParcelas || null, numero: l.numero || null, semPrazo: !!l.recorrenciaSemPrazo });
+      const chave = l.recorrenciaId ? "r:" + l.recorrenciaId : "d:" + norm(l.descricao);
+      // Padrão: recorrente sem prazo = conta fixa; recorrente com nº de parcelas = parcelado; o resto = avulsa
+      const padrao = l.recorrenciaId ? (l.recorrenciaSemPrazo ? "fixa" : "parcelado") : "avulsa";
+      itens.push({ mes, valor: resta, tipo: "Despesa", chave, nome: l.descricao || "(sem descrição)", data: l.data,
+        total: l.totalParcelas || null, numero: l.numero || null, semPrazo: !!l.recorrenciaSemPrazo, padrao, classe: salvas[chave] || padrao });
     });
     contasP.forEach(c => {
       const mes = (c.vencimento || "").slice(0, 7);
       const resta = valorRestante(c);
       if (c.status === "Pago" || !mes || mes < ini || resta <= 0.004) return;
-      itens.push({ mes, valor: resta, tipo: "Conta a pagar", chave: "cp:" + norm(c.descricao), nome: c.descricao || "(sem descrição)", data: c.vencimento });
+      const chave = "cp:" + norm(c.descricao);
+      itens.push({ mes, valor: resta, tipo: "Conta a pagar", chave, nome: c.descricao || "(sem descrição)", data: c.vencimento, padrao: "avulsa", classe: salvas[chave] || "avulsa" });
     });
     const faturasFut = faturas.filter(f => f.status !== "Crédito" && f.saldoDevedor > 0.005 && f.vencISO.slice(0, 7) >= ini);
     const faturaPaga = new Set(faturas.filter(f => f.saldoDevedor <= 0.005).map(f => f.cartaoId + "|" + f.mesReferencia));
-    // Detalhe do cartão: cada compra parcelada (as faturas são a soma delas)
+    // Detalhe do cartão: cada compra (as faturas são a soma delas)
     const itensCartao = [];
     parcelas.forEach(pc => {
       if (!pc.mesReferencia || pc.mesReferencia < ini || faturaPaga.has(pc.cartaoId + "|" + pc.mesReferencia) || !(pc.valor > 0)) return;
       const cartao = cartoes.find(c => c.id === pc.cartaoId);
       const dia = String(cartao?.diaVencimento || 10).padStart(2, "0");
       itensCartao.push({ mes: pc.mesReferencia, valor: pc.valor, tipo: "Cartão " + (cartao?.nome || ""), chave: "pc:" + pc.cartaoId + "|" + norm(pc.descricao) + "|" + (pc.totalParcelas || ""),
-        nome: pc.descricao || "(compra)", data: `${pc.mesReferencia}-${dia}`, total: pc.totalParcelas || null, numero: pc.numero || null });
+        nome: pc.descricao || "(compra)", data: `${pc.mesReferencia}-${dia}`, total: pc.totalParcelas || null, numero: pc.numero || null, classe: "cartao" });
     });
+    const entra = (classe) => !mostrar || mostrar.includes(classe);
 
     // --- mês a mês ---
     const porMes = {};
-    const add = (mes, campo, v) => { (porMes[mes] = porMes[mes] || { d: 0, cp: 0, c: 0 })[campo] += v; };
-    itens.forEach(i => add(i.mes, i.tipo === "Despesa" ? "d" : "cp", i.valor));
-    faturasFut.forEach(f => add(f.vencISO.slice(0, 7), "c", f.saldoDevedor));
+    const add = (mes, classe, v) => { const o = porMes[mes] = porMes[mes] || { cartao: 0, parcelado: 0, fixa: 0, avulsa: 0 }; o[classe] += v; };
+    itens.forEach(i => { if (entra(i.classe)) add(i.mes, i.classe, i.valor); });
+    if (entra("cartao")) faturasFut.forEach(f => add(f.vencISO.slice(0, 7), "cartao", f.saldoDevedor));
     const meses = Object.keys(porMes).sort();
-    const totalMes = (m) => porMes[m].d + porMes[m].cp + porMes[m].c;
+    const totalMes = (m) => porMes[m].cartao + porMes[m].parcelado + porMes[m].fixa + porMes[m].avulsa;
     const totalGeral = meses.reduce((s, m) => s + totalMes(m), 0);
     const maior = meses.reduce((mx, m) => (!mx || totalMes(m) > totalMes(mx)) ? m : mx, "");
     const ultimo = meses[meses.length - 1] || "";
+    const rotMostrar = selMostrar.options[selMostrar.selectedIndex].text;
 
     cardsWrap.innerHTML = "";
     const grid = el("div", { class: "grid-cards" });
-    grid.appendChild(kpiCard("Total que falta pagar", fmtMoney(totalGeral), meses.length ? `${mesRefLabel(ini)} até ${mesRefLabel(ultimo)}` : `A partir de ${mesRefLabel(ini)}`, "neg"));
+    grid.appendChild(kpiCard("Total que falta pagar", fmtMoney(totalGeral), (meses.length ? `${mesRefLabel(ini)} até ${mesRefLabel(ultimo)}` : `A partir de ${mesRefLabel(ini)}`) + (mostrar ? ` · ${rotMostrar.toLowerCase()}` : ""), "neg"));
     grid.appendChild(kpiCard("Meses com contas", String(meses.length), meses.length ? `Média de ${fmtMoney(totalGeral / meses.length)} por mês` : "", ""));
     grid.appendChild(kpiCard("Mês mais pesado", maior ? fmtMoney(totalMes(maior)) : "—", maior ? mesRefLabel(maior) : "", "warn"));
-    grid.appendChild(kpiCard("Último compromisso", ultimo ? mesRefLabel(ultimo) : "—", ultimo ? `Fim das contas lançadas` : "Nada lançado", "info"));
+    grid.appendChild(kpiCard("Último compromisso", ultimo ? mesRefLabel(ultimo) : "—", ultimo ? `Quando acaba de pagar` : "Nada lançado", "info"));
     cardsWrap.appendChild(grid);
 
     const tbM = tMes.querySelector("tbody"); tbM.innerHTML = "";
-    if (!meses.length) tbM.innerHTML = `<tr class="empty-row"><td colspan="7">Nada a pagar a partir de ${mesRefLabel(ini)}.</td></tr>`;
+    if (!meses.length) tbM.innerHTML = `<tr class="empty-row"><td colspan="8">Nada a pagar a partir de ${mesRefLabel(ini)}.</td></tr>`;
     const maxMes = maior ? totalMes(maior) : 1;
+    const cel = (v) => `<td class="num">${v ? fmtMoney(v) : "—"}</td>`;
     let falta = totalGeral;
     meses.forEach(m => {
-      const t = totalMes(m); falta -= t;
+      const t = totalMes(m); falta -= t; const o = porMes[m];
       const tr = el("tr");
-      tr.innerHTML = `<td>${mesRefLabel(m)}</td><td class="num">${porMes[m].d ? fmtMoney(porMes[m].d) : "—"}</td><td class="num">${porMes[m].cp ? fmtMoney(porMes[m].cp) : "—"}</td><td class="num">${porMes[m].c ? fmtMoney(porMes[m].c) : "—"}</td><td class="num money neg"><b>${fmtMoney(t)}</b></td><td><div class="cf-barra"><span style="width:${Math.max(2, Math.round(t / maxMes * 100))}%"></span></div></td><td class="num" style="color:var(--text-muted)">${fmtMoney(Math.max(0, falta))}</td>`;
+      tr.innerHTML = `<td>${mesRefLabel(m)}</td>${cel(o.cartao)}${cel(o.parcelado)}${cel(o.fixa)}${cel(o.avulsa)}<td class="num money neg"><b>${fmtMoney(t)}</b></td><td><div class="cf-barra"><span style="width:${Math.max(2, Math.round(t / maxMes * 100))}%"></span></div></td><td class="num" style="color:var(--text-muted)">${fmtMoney(Math.max(0, falta))}</td>`;
       tbM.appendChild(tr);
     });
-    if (meses.length) { const tr = el("tr", { "data-fixa": "1", class: "cf-total" }); tr.innerHTML = `<td><b>Total</b></td><td class="num">${fmtMoney(meses.reduce((s, m) => s + porMes[m].d, 0))}</td><td class="num">${fmtMoney(meses.reduce((s, m) => s + porMes[m].cp, 0))}</td><td class="num">${fmtMoney(meses.reduce((s, m) => s + porMes[m].c, 0))}</td><td class="num money neg"><b>${fmtMoney(totalGeral)}</b></td><td></td><td></td>`; tbM.appendChild(tr); }
+    if (meses.length) {
+      const soma = (k) => meses.reduce((s, m) => s + porMes[m][k], 0);
+      const tr = el("tr", { "data-fixa": "1", class: "cf-total" });
+      tr.innerHTML = `<td><b>Total</b></td>${cel(soma("cartao"))}${cel(soma("parcelado"))}${cel(soma("fixa"))}${cel(soma("avulsa"))}<td class="num money neg"><b>${fmtMoney(totalGeral)}</b></td><td></td><td></td>`;
+      tbM.appendChild(tr);
+    }
 
     // --- o que é cada dívida ---
     const grupos = {};
     [...itens, ...itensCartao].forEach(i => {
-      const g = grupos[i.chave] = grupos[i.chave] || { nome: i.nome, tipo: i.tipo, itens: [], total: i.total, semPrazo: i.semPrazo };
+      if (!entra(i.classe)) return;
+      const g = grupos[i.chave] = grupos[i.chave] || { chave: i.chave, nome: i.nome, tipo: i.tipo, itens: [], total: i.total, semPrazo: i.semPrazo, classe: i.classe, padrao: i.padrao };
       g.itens.push(i);
     });
     const tbD = tDiv.querySelector("tbody"); tbD.innerHTML = "";
@@ -6341,21 +6389,36 @@ async function renderCompromissosView(container) {
       g.soma = g.itens.reduce((s, i) => s + i.valor, 0);
       return g;
     }).sort((a, b) => b.soma - a.soma);
-    if (!lista.length) tbD.innerHTML = `<tr class="empty-row"><td colspan="7">Nenhuma dívida a partir de ${mesRefLabel(ini)}.</td></tr>`;
+    if (!lista.length) tbD.innerHTML = `<tr class="empty-row"><td colspan="8">Nenhuma dívida a partir de ${mesRefLabel(ini)}.</td></tr>`;
     const dataTxt = (i) => i.data && i.data.length === 10 ? fmtDate(i.data) : mesRefLabel(i.mes);
     lista.forEach(g => {
       const n = g.itens.length, prim = g.itens[0], ult = g.itens[n - 1];
       const valores = [...new Set(g.itens.map(i => i.valor.toFixed(2)))];
-      const faltam = g.semPrazo ? `${n} <span class="badge lilas" title="Recorrência sem prazo: conta só os meses já gerados">sem prazo</span>` : (g.total ? `${n} <span style="color:var(--text-muted); font-size:12px;">(${prim.numero && ult.numero ? (prim.numero === ult.numero ? `${prim.numero}ª` : `${prim.numero}ª a ${ult.numero}ª`) + " " : ""}de ${g.total})</span>` : String(n));
+      const faltam = g.semPrazo ? `${n} <span class="badge lilas" title="Recorrência sem prazo: conta só os meses já gerados">sem prazo</span>`
+        : (g.total ? `${n} <span style="color:var(--text-muted); font-size:12px;">(${prim.numero && ult.numero ? (prim.numero === ult.numero ? `${prim.numero}ª` : `${prim.numero}ª a ${ult.numero}ª`) + " " : ""}de ${g.total})</span>` : String(n));
+      const cls = CF_CLASSES[g.classe] || CF_CLASSES.avulsa;
+      const tipoTxt = g.classe === "cartao" ? g.tipo : cls.nome + (g.tipo === "Conta a pagar" ? " · conta a pagar" : "");
       const tr = el("tr");
-      tr.innerHTML = `<td>${escaparTexto(g.nome)}</td><td><span class="badge ${g.tipo.startsWith("Cartão") ? "blue" : g.tipo === "Conta a pagar" ? "lilas" : ""}">${escaparTexto(g.tipo)}</span></td><td class="num">${faltam}</td><td>${dataTxt(prim)}</td><td>${dataTxt(ult)}</td><td class="num">${valores.length === 1 ? fmtMoney(prim.valor) : "varia"}</td><td class="num money neg"><b>${fmtMoney(g.soma)}</b></td>`;
+      tr.innerHTML = `<td>${escaparTexto(g.nome)}</td><td><span class="badge ${cls.badge}">${escaparTexto(tipoTxt)}</span></td><td class="num">${faltam}</td><td>${dataTxt(prim)}</td><td>${dataTxt(ult)}</td><td class="num">${valores.length === 1 ? fmtMoney(prim.valor) : "varia"}</td><td class="num money neg"><b>${fmtMoney(g.soma)}</b></td>`;
+      const td = el("td");
+      if (g.classe !== "cartao") {
+        const sel = el("select", { class: "cf-classe", title: "Corrija se o sistema classificou errado" }, [
+          el("option", { value: "parcelado" }, "Financiamento / parcelado"),
+          el("option", { value: "fixa" }, "Conta fixa"),
+          el("option", { value: "avulsa" }, "Avulsa")
+        ]);
+        sel.value = g.classe;
+        sel.addEventListener("change", () => classificar(g.chave, sel.value === g.padrao ? "" : sel.value));
+        td.appendChild(sel);
+      } else td.innerHTML = `<span style="color:var(--text-muted); font-size:12px;">—</span>`;
+      tr.appendChild(td);
       tbD.appendChild(tr);
     });
-    const somaCartaoDetalhe = itensCartao.reduce((s, i) => s + i.valor, 0), somaFaturas = faturasFut.reduce((s, f) => s + f.saldoDevedor, 0);
     if (lista.length) {
+      const somaCartaoDetalhe = itensCartao.reduce((s, i) => s + i.valor, 0), somaFaturas = faturasFut.reduce((s, f) => s + f.saldoDevedor, 0);
       const tr = el("tr", { "data-fixa": "1", class: "cf-total" });
       const soma = lista.reduce((s, g) => s + g.soma, 0);
-      tr.innerHTML = `<td colspan="6"><b>Total</b>${Math.abs(somaCartaoDetalhe - somaFaturas) > 0.05 ? ` <span style="color:var(--text-muted); font-size:12px;">(faturas com pagamento parcial: o detalhe do cartão mostra as compras inteiras)</span>` : ""}</td><td class="num money neg"><b>${fmtMoney(soma)}</b></td>`;
+      tr.innerHTML = `<td colspan="6"><b>Total</b>${entra("cartao") && Math.abs(somaCartaoDetalhe - somaFaturas) > 0.05 ? ` <span style="color:var(--text-muted); font-size:12px;">(faturas com pagamento parcial: o detalhe do cartão mostra as compras inteiras)</span>` : ""}</td><td class="num money neg"><b>${fmtMoney(soma)}</b></td><td></td>`;
       tbD.appendChild(tr);
     }
     ordenarLinhasTabela(tDiv, "compromissos", COLS_CF);
