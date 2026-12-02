@@ -438,6 +438,9 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .th-ordena:hover{color:var(--text);}
 .th-ordena .seta{font-size:10px; opacity:.45; margin-left:3px;}
 .th-ordena.ativo .seta{opacity:1; color:var(--blue);}
+.resumo-lista{display:flex; flex-wrap:wrap; align-items:center; gap:6px 18px; font-size:13px; color:var(--text-muted); margin:-4px 0 12px;}
+.resumo-lista b{color:var(--text);}
+.resumo-lista b.money{font-weight:700;}
 .status-rapido{font-size:12.5px; padding:5px 8px; border-radius:8px; border:1px solid var(--border); background:var(--input-bg); color:var(--text); cursor:pointer;}
 .btn-hoje{font-size:12.5px !important; padding:7px 16px !important; font-weight:800 !important; text-transform:uppercase; letter-spacing:.08em;
   color:var(--amber) !important;} /* fundo normal do botão; só a escrita em amarelo (no claro, um amarelo mais escuro para dar leitura) */
@@ -2131,7 +2134,7 @@ function lerValorMascarado(input) {
    O texto aparece sozinho no rodapé do menu lateral. */
 const APP_VERSION = "8.2"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
 const APP_VERSION_DATA = "05/11/2026";
-const APP_VERSION_DESC = "Receitas com data futura ficam sempre como Pendente";
+const APP_VERSION_DESC = "Receitas futuras ficam Pendente; Receitas, Despesas e Lançamentos com filtro por ano, semestre, trimestre ou mês e resumo dos totais";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
   if (badge) {
@@ -4753,7 +4756,7 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
   const categorias = await DB.getAll("categorias");
   const contas = await DB.getAll("contas");
   const cartoes = await DB.getAll("cartoes");
-  const filtroSalvo = _filtroLancamentosSalvo[titulo] || { termo: "", categoria: "", subcategoria: "", status: "" };
+  const filtroSalvo = _filtroLancamentosSalvo[titulo] || { termo: "", categoria: "", subcategoria: "", status: "", per: "", pv: "" };
 
   container.appendChild(el("span", { class: "module-badge" }, "Módulo 2"));
   const filterBar = el("div", { class: "filter-bar" });
@@ -4780,11 +4783,20 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
     ? `<option value="">Todos os status</option><option value="__vencido">Só vencidos (em atraso)</option><option value="Previsto">Só em aberto (a vencer)</option><option value="Pago">Só pagos</option>`
     : `<option value="">Todos os status</option><option>Pago</option><option value="Previsto">Em aberto</option><option>Recebido</option><option>Pendente</option>`;
   selStatus.value = filtroSalvo.status;
+  // Período: ano, semestre, trimestre ou mês (as opções vêm dos meses que têm lançamentos)
+  const selPer = el("select", { title: "Filtrar por período" }, [
+    el("option", { value: "" }, "Todo o período"), el("option", { value: "ano" }, "Por ano"), el("option", { value: "sem" }, "Por semestre"),
+    el("option", { value: "tri" }, "Por trimestre"), el("option", { value: "mes" }, "Por mês")
+  ]);
+  selPer.value = filtroSalvo.per || "";
+  const selPv = el("select", { title: "Escolha o período" });
+  selPv.style.display = selPer.value ? "" : "none";
   filterBar.appendChild(searchInput); filterBar.appendChild(selCat); filterBar.appendChild(selSubcat); filterBar.appendChild(selStatus);
+  filterBar.appendChild(selPer); filterBar.appendChild(selPv);
   container.appendChild(filterBar);
 
   function salvarFiltroAtual() {
-    _filtroLancamentosSalvo[titulo] = { termo: searchInput.value, categoria: selCat.value, subcategoria: selSubcat.value, status: selStatus.value };
+    _filtroLancamentosSalvo[titulo] = { termo: searchInput.value, categoria: selCat.value, subcategoria: selSubcat.value, status: selStatus.value, per: selPer.value, pv: selPv.value };
   }
 
   const panel = el("div", { class: "panel" });
@@ -4795,6 +4807,8 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
       el("button", { class: "btn-accent", onclick: () => abrirNovoLancamento(addTipo) }, addLabel)
     ])
   ]));
+  const resumoLista = el("div", { class: "resumo-lista" });
+  panel.appendChild(resumoLista);
   const wrap = el("div", { class: "table-wrap" });
   const table = el("table", { class: "data-table" });
   table.innerHTML = `<thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th>Tipo</th><th class="num">Valor</th><th>Status</th><th>Ações</th></tr></thead>`;
@@ -4828,6 +4842,24 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
     if (termo) todos = todos.filter(l => l.descricao.toLowerCase().includes(termo));
     if (catFiltro) todos = todos.filter(l => l.categoriaId === catFiltro);
     if (subcatFiltro) todos = todos.filter(l => l.subcategoria === subcatFiltro);
+    // Período
+    const mesDe = (l) => mesEfetivoDoLancamento(l) || (l.data || "").slice(0, 7);
+    const chavePer = (ym, per) => { if (!ym) return ""; const y = ym.slice(0, 4), m = +ym.slice(5, 7);
+      return per === "ano" ? y : per === "sem" ? `${y}-S${m <= 6 ? 1 : 2}` : per === "tri" ? `${y}-T${Math.ceil(m / 3)}` : ym; };
+    const rotuloPer = (k, per) => per === "ano" ? k : per === "sem" ? `${k.slice(6)}º semestre/${k.slice(0, 4)}` : per === "tri" ? `${k.slice(6)}º trimestre/${k.slice(0, 4)}` : `${MESES_PT[+k.slice(5, 7) - 1]}/${k.slice(0, 4)}`;
+    const per = selPer.value;
+    selPv.style.display = per ? "" : "none";
+    if (per) {
+      const chaves = [...new Set(todos.map(l => chavePer(mesDe(l), per)).filter(Boolean))].sort().reverse();
+      const atual = chavePer(currentMesRef(), per);
+      const anterior = selPv.dataset.per === per ? selPv.value : (filtroSalvo.per === per ? filtroSalvo.pv : "");
+      selPv.innerHTML = chaves.map(k => `<option value="${k}">${rotuloPer(k, per)}</option>`).join("");
+      selPv.dataset.per = per;
+      selPv.value = chaves.includes(anterior) ? anterior : (chaves.includes(atual) ? atual : (chaves[0] || ""));
+      salvarFiltroAtual();
+      const pv = selPv.value;
+      todos = todos.filter(l => chavePer(mesDe(l), per) === pv);
+    }
     const hojeLista = todayISO();
     const despesaVencida = (l) => l.tipo === "despesa" && !l.isTransferencia && l.status !== "Pago" && !!l.data && l.data < hojeLista;
     if (statusFiltro === "__vencido") todos = todos.filter(despesaVencida);
@@ -4930,6 +4962,18 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
       tbody.appendChild(tr);
     });
     ordenarLinhasTabela(table, `lista-${titulo}`, COLS_LISTA_LANC);
+    // Resumo do que está na lista (respeita todos os filtros)
+    {
+      const rec = todos.filter(l => l.tipo === "receita" && !l.isTransferencia), desp = todos.filter(l => (l.tipo === "despesa" || l.tipo === "compra_cartao") && !l.isTransferencia);
+      const soma = (arr, f = (l) => l.valor) => arr.reduce((s, l) => s + (Number(f(l)) || 0), 0);
+      const recR = soma(rec.filter(l => l.status === "Recebido"));
+      const pagD = soma(desp.filter(l => l.tipo === "despesa"), valorJaPago) + soma(desp.filter(l => l.tipo === "compra_cartao"));
+      const partes = [];
+      if (rec.length) partes.push(`<span><b>${rec.length}</b> receita(s) · total <b class="money info">${fmtMoney(soma(rec))}</b> · recebido ${fmtMoney(recR)} · pendente ${fmtMoney(soma(rec) - recR)}</span>`);
+      if (desp.length) partes.push(`<span><b>${desp.length}</b> despesa(s) · total <b class="money neg">${fmtMoney(soma(desp))}</b>${tipos.includes("despesa") && !incluirCartao ? ` · pago ${fmtMoney(pagD)} · em aberto ${fmtMoney(soma(desp) - pagD)}` : ""}</span>`);
+      if (rec.length && desp.length) { const sd = soma(rec) - soma(desp); partes.push(`<span>saldo <b class="money ${sd >= 0 ? "info" : "neg"}">${fmtMoney(sd)}</b></span>`); }
+      resumoLista.innerHTML = partes.length ? `${per ? `<span class="badge blue">${rotuloPer(selPv.value, per)}</span>` : ""}${partes.join("")}` : "";
+    }
     ativarSomaArrastar(tbody, {
       onExcluir: (ids, limparSelecao) => {
         Modal.confirm({
@@ -4955,6 +4999,8 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
   selCat.addEventListener("change", () => { salvarFiltroAtual(); refresh(); });
   selSubcat.addEventListener("change", () => { salvarFiltroAtual(); refresh(); });
   selStatus.addEventListener("change", () => { salvarFiltroAtual(); refresh(); });
+  selPer.addEventListener("change", () => { selPv.dataset.per = ""; salvarFiltroAtual(); refresh(); });
+  selPv.addEventListener("change", () => { salvarFiltroAtual(); refresh(); });
   await refresh();
 }
 
