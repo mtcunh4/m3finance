@@ -2108,9 +2108,9 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "8.0"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION = "8.1"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
 const APP_VERSION_DATA = "05/11/2026";
-const APP_VERSION_DESC = "Ordenar clicando nos títulos das colunas em Contas a Pagar, Despesas, Receitas, Lançamentos, Contas a Receber, Pagamentos por conta e nos detalhes do Dashboard";
+const APP_VERSION_DESC = "Botões do topo de Faturas, Consórcio e Combustível com espaço entre eles";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
   if (badge) {
@@ -3583,7 +3583,7 @@ async function renderFaturasView(container) {
   container.appendChild(el("span", { class: "module-badge" }, "Módulo 4"));
   _faturasSelecionadas = new Set(); // começa sempre limpo ao entrar na tela
 
-  const acoesTopo = el("div", { style: "margin-bottom:14px;" });
+  const acoesTopo = el("div", { style: "margin-bottom:14px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;" });
   acoesTopo.appendChild(el("button", { class: "btn-accent", onclick: () => abrirLancarFaturaAntiga(cartoes) }, "+ Lançar Fatura Antiga / Ajuste"));
   acoesTopo.appendChild(el("button", { class: "btn-accent", onclick: () => abrirNovaCompraFaturas(cartoes, refresh) }, "+ Nova Compra"));
   acoesTopo.appendChild(el("button", { class: "btn-secondary", onclick: () => corrigirPagamentosDuplicados() }, "Corrigir pagamentos duplicados"));
@@ -9085,7 +9085,7 @@ function calcularConsorcio(d) {
 async function renderConsorcioView(container) {
   container.appendChild(el("span", { class: "module-badge" }, "Consórcio"));
 
-  const acoesTopo = el("div", { style: "margin-bottom:14px;" });
+  const acoesTopo = el("div", { style: "margin-bottom:14px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;" });
   acoesTopo.appendChild(el("button", { class: "btn-accent", onclick: () => abrirFormConsorcio() }, "+ Novo Consórcio"));
   container.appendChild(acoesTopo);
 
@@ -9261,7 +9261,7 @@ function excluirConsorcio(consorcio) {
 async function renderCombustivelView(container) {
   container.appendChild(el("span", { class: "module-badge" }, "Combustível"));
 
-  const acoesTopo = el("div", { style: "margin-bottom:14px;" });
+  const acoesTopo = el("div", { style: "margin-bottom:14px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;" });
   acoesTopo.appendChild(el("button", { class: "btn-accent", onclick: () => abrirFormAbastecimento() }, "+ Abastecimento"));
   container.appendChild(acoesTopo);
 
