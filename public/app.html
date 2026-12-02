@@ -1767,6 +1767,27 @@ async function abrirVerPagamento(tipo, obj) {
   Modal.open({ title: "Pagamento", sub: titulo, bodyHtml: corpo, actions: [{ label: "Fechar", class: "btn-secondary", onClick: () => Modal.close() }] });
 }
 
+// Receita marcada como recebida: a data do recebimento é a da receita, ou hoje se a receita for futura
+// (recebida antes do prazo). Assim a regra abaixo não volta ela para Pendente.
+function dataRecebimentoPadrao(l) {
+  const hoje = todayISO();
+  return (l.data && l.data <= hoje) ? l.data : hoje;
+}
+// Regra: receita com data futura fica Pendente. Corrige as que estão "Recebido" com data futura
+// e sem recebimento de verdade (sem data de recebimento, ou com data de recebimento também futura).
+async function corrigirReceitasFuturas() {
+  try {
+    const hoje = todayISO();
+    const alvo = (await DB.getAll("lancamentos")).filter(l => l.tipo === "receita" && !l.isTransferencia && l.status === "Recebido"
+      && (l.data || "") > hoje && (!l.dataRecebimento || l.dataRecebimento > hoje));
+    if (!alvo.length) return 0;
+    await DB.bulkPut("lancamentos", alvo.map(l => ({ ...l, status: "Pendente", dataRecebimento: null })));
+    await logAction("editar", "receita", `${alvo.length} receita(s) com data futura voltaram para Pendente`);
+    showToast(`${alvo.length} receita(s) com data futura passaram para Pendente`, "success");
+    return alvo.length;
+  } catch (e) { console.warn("Não foi possível ajustar as receitas futuras:", e); return 0; }
+}
+
 function statusBadge(status) {
   const map = {
     "Aberta": "blue", "Fechada": "amber", "Paga": "green",
@@ -2108,9 +2129,9 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "8.1"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION = "8.2"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
 const APP_VERSION_DATA = "05/11/2026";
-const APP_VERSION_DESC = "Botões do topo de Faturas, Consórcio e Combustível com espaço entre eles";
+const APP_VERSION_DESC = "Receitas com data futura ficam sempre como Pendente";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
   if (badge) {
@@ -2653,7 +2674,7 @@ function abrirDrillDownLancamentos(titulo, itens, categorias) {
           sel.value = l.status === "Recebido" ? "Recebido" : "Pendente";
           sel.addEventListener("change", async () => {
             const novo = sel.value;
-            const atualizado = { ...l, status: novo, dataRecebimento: novo === "Recebido" ? (l.dataRecebimento || l.data || todayISO()) : null };
+            const atualizado = { ...l, status: novo, dataRecebimento: novo === "Recebido" ? (l.dataRecebimento || dataRecebimentoPadrao(l)) : null };
             sel.disabled = true;
             try {
               await DB.put("lancamentos", atualizado);
@@ -4522,7 +4543,9 @@ async function _salvarLancamentoAtualInterno(tipo, v) {
     if (!valor || !v("fl_desc")) return showToast("Preencha descrição e valor", "error");
     const recorrente = v("fl_recorrente") === "sim";
     const mesForcado = v("fl_mesRef") || null; // "YYYY-MM" ou null
-    const base = { tipo: "receita", data: v("fl_data"), descricao: v("fl_desc"), categoriaId: v("fl_cat"), subcategoria: v("fl_subcat") || null, valor, contaId: v("fl_conta"), status: v("fl_status"), dataRecebimento: v("fl_status") === "Recebido" ? v("fl_data") : null, recorrente, obs: v("fl_obs"), mesReferencia: mesForcado };
+    // Receita com data futura entra sempre como Pendente
+    const statusRec = (v("fl_status") === "Recebido" && v("fl_data") > todayISO()) ? "Pendente" : v("fl_status");
+    const base = { tipo: "receita", data: v("fl_data"), descricao: v("fl_desc"), categoriaId: v("fl_cat"), subcategoria: v("fl_subcat") || null, valor, contaId: v("fl_conta"), status: statusRec, dataRecebimento: statusRec === "Recebido" ? v("fl_data") : null, recorrente, obs: v("fl_obs"), mesReferencia: mesForcado };
     if (recorrente) {
       const semPrazo = document.getElementById("fl_semPrazo")?.checked || false;
       const intervaloMeses = parseInt(v("fl_freq")) || 1;
@@ -4544,7 +4567,7 @@ async function _salvarLancamentoAtualInterno(tipo, v) {
       showToast(semPrazo ? `Receita recorrente criada sem prazo (gerado ${repeticoes} meses à frente)` : `Receita recorrente criada: ${repeticoes}x (${freqLabel.toLowerCase()})`, "success");
     } else {
       await DB.put("lancamentos", base);
-      showToast("Receita lançada com sucesso", "success");
+      showToast(statusRec !== v("fl_status") ? "Receita lançada como Pendente (a data é futura)" : "Receita lançada com sucesso", "success");
     }
     await logAction("criar", "receita", `${v("fl_desc")} — ${fmtMoney(valor)}`);
   }
@@ -4868,7 +4891,7 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
             const novoStatus = e.target.checked ? statusEfetivado : (l.tipo === "receita" ? "Pendente" : "Previsto");
             const atualizado = { ...l, status: novoStatus };
             if (l.tipo === "despesa") { atualizado.valorPago = null; atualizado.pagamentos = null; } // desmarcar zera os pagamentos
-            if (l.tipo === "receita" && novoStatus === "Recebido" && !atualizado.dataRecebimento) atualizado.dataRecebimento = atualizado.data;
+            if (l.tipo === "receita" && novoStatus === "Recebido" && !atualizado.dataRecebimento) atualizado.dataRecebimento = dataRecebimentoPadrao(atualizado);
             await DB.put("lancamentos", atualizado);
             await logAction("editar", l.tipo, `Status de "${l.descricao}" alterado para ${novoStatus}`);
             showToast(`Marcado como ${novoStatus === "Previsto" ? "Em aberto" : novoStatus}`, "success");
@@ -5150,7 +5173,8 @@ function abrirEditarLancamento(item) {
               } else if (!isReceita && atualizado.status === "Previsto") {
                 atualizado.pagamentos = null; // voltou a "Em aberto": nada pago
               }
-              if (isReceita && atualizado.status === "Recebido" && !atualizado.dataRecebimento) atualizado.dataRecebimento = atualizado.data;
+              if (isReceita && atualizado.status === "Recebido" && !atualizado.dataRecebimento) atualizado.dataRecebimento = dataRecebimentoPadrao(atualizado);
+              if (isReceita && atualizado.status !== "Recebido") atualizado.dataRecebimento = null;
               await DB.put("lancamentos", atualizado);
               // Recorrente: replicar o novo valor nas outras parcelas em aberto, se pedido
               let replicadas = 0;
@@ -9886,6 +9910,7 @@ const App = {
       await comTimeout(carregarEspacos(), 15000, "Tempo esgotado ao carregar seus espaços de trabalho. Verifique sua conexão e recarregue a página.");
       await comTimeout(runSeedIfNeeded(), 15000, "Tempo esgotado ao preparar sua conta. Verifique sua conexão e recarregue a página.");
       await comTimeout(carregarConfig(), 15000, "Tempo esgotado ao carregar suas configurações. Verifique sua conexão e recarregue a página.");
+      await comTimeout(corrigirReceitasFuturas(), 15000, "Tempo esgotado ao conferir as receitas futuras.").catch(() => {});
       this.dbReady = true;
       precarregarDados();
       await this.navigate("dashboard");
