@@ -434,6 +434,10 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .field .info-parcela .opc-rep input{width:15px !important; height:15px; padding:0 !important; margin:0; flex:none; border:none; box-shadow:none; outline:none;}
 .info-parcela-serie{color:var(--text-muted); font-size:12.5px;}
 .parcela-tag{display:inline-block; font-size:11px; font-weight:700; padding:1px 7px; border-radius:99px; background:var(--avencer-badge-bg); color:var(--avencer-badge); margin-left:4px;}
+.th-ordena{cursor:pointer; user-select:none; white-space:nowrap;}
+.th-ordena:hover{color:var(--text);}
+.th-ordena .seta{font-size:10px; opacity:.45; margin-left:3px;}
+.th-ordena.ativo .seta{opacity:1; color:var(--blue);}
 .status-rapido{font-size:12.5px; padding:5px 8px; border-radius:8px; border:1px solid var(--border); background:var(--input-bg); color:var(--text); cursor:pointer;}
 .btn-hoje{font-size:12.5px !important; padding:7px 16px !important; font-weight:800 !important; text-transform:uppercase; letter-spacing:.08em;
   color:var(--amber) !important;} /* fundo normal do botão; só a escrita em amarelo (no claro, um amarelo mais escuro para dar leitura) */
@@ -1791,6 +1795,58 @@ function debounce(fn, ms) {
    ou em "Limpar". */
 let _somaArrastarBarra = null;
 
+/* ---------- Ordenar clicando no título da coluna (qualquer tabela) ----------
+   Colunas: lista de { col: índice, tipo: "data" | "num" | "texto" }. Cada linha pode ter
+   data-grupo (ex.: 0 vencidas, 1 a vencer, 2 pagas): a ordem vale DENTRO de cada grupo.
+   Linhas com data-fixa (total) ou vazias ficam no fim. A escolha fica guardada por tabela. */
+const _ordemTabelas = {};
+function valorCelula(td, tipo) {
+  const t = (td ? td.innerText : "").replace(/\s+/g, " ").trim();
+  if (tipo === "num") { const n = parseFloat(t.replace(/[^\d,\-]/g, "").replace(",", ".")); return isNaN(n) ? -Infinity : n; }
+  if (tipo === "data") {
+    const m = t.match(/(\d{2})\/(\d{2})\/(\d{4})/); if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+    const mm = t.match(/([A-Za-zçÇ]+)\/(\d{4})/); if (mm) { const i = MESES_PT.findIndex(x => x.toLowerCase() === mm[1].toLowerCase()); if (i >= 0) return `${mm[2]}-${String(i + 1).padStart(2, "0")}-01`; }
+    return t;
+  }
+  return t.replace(/🔁/g, "").trim().toLowerCase();
+}
+function ordenarLinhasTabela(table, chave, colunas) {
+  const st = _ordemTabelas[chave];
+  table.querySelectorAll("thead th[data-ord-col]").forEach(th => {
+    const ativo = st && String(st.col) === th.dataset.ordCol;
+    th.classList.toggle("ativo", !!ativo);
+    th.querySelector(".seta").textContent = ativo ? (st.dir === "asc" ? "▲" : "▼") : "↕";
+  });
+  if (!st) return;
+  const tipo = (colunas.find(c => c.col === st.col) || {}).tipo || "texto";
+  const tbody = table.querySelector("tbody"); if (!tbody) return;
+  const linhas = [...tbody.children];
+  const fixas = linhas.filter(tr => tr.dataset.fixa || tr.classList.contains("empty-row"));
+  const moveis = linhas.filter(tr => !fixas.includes(tr));
+  const mult = st.dir === "asc" ? 1 : -1;
+  moveis.map((tr, i) => ({ tr, i, g: Number(tr.dataset.grupo || 0), v: valorCelula(tr.children[st.col], tipo) }))
+    .sort((a, b) => (a.g - b.g) || (typeof a.v === "number" && typeof b.v === "number" ? (a.v - b.v) : String(a.v).localeCompare(String(b.v), "pt-BR", { numeric: true })) * mult || (a.i - b.i))
+    .forEach(x => tbody.appendChild(x.tr));
+  fixas.forEach(tr => tbody.appendChild(tr));
+}
+function ativarOrdenacaoTabela(table, chave, colunas) {
+  const ths = table.querySelectorAll("thead th");
+  colunas.forEach(c => {
+    const th = ths[c.col]; if (!th || th.dataset.ordCol) return;
+    th.dataset.ordCol = String(c.col);
+    th.classList.add("th-ordena");
+    th.title = "Clique para ordenar";
+    th.appendChild(el("span", { class: "seta" }, "↕"));
+  });
+  table.querySelector("thead").addEventListener("click", (ev) => {
+    const th = ev.target.closest("th[data-ord-col]"); if (!th) return;
+    const col = Number(th.dataset.ordCol), st = _ordemTabelas[chave];
+    _ordemTabelas[chave] = { col, dir: st && st.col === col && st.dir === "asc" ? "desc" : "asc" };
+    ordenarLinhasTabela(table, chave, colunas);
+  });
+  ordenarLinhasTabela(table, chave, colunas);
+}
+
 function ativarSomaArrastar(tbody, options = {}) {
   if (!tbody || tbody._somaArrastarAtivo) return;
   tbody._somaArrastarAtivo = true;
@@ -2052,9 +2108,9 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "7.9"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION = "8.0"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
 const APP_VERSION_DATA = "05/11/2026";
-const APP_VERSION_DESC = "Editar parcela recorrente: replicar o novo valor nas próximas ou em todas as parcelas em aberto";
+const APP_VERSION_DESC = "Ordenar clicando nos títulos das colunas em Contas a Pagar, Despesas, Receitas, Lançamentos, Contas a Receber, Pagamentos por conta e nos detalhes do Dashboard";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
   if (badge) {
@@ -2574,6 +2630,7 @@ function abrirDrillDownLancamentos(titulo, itens, categorias) {
       const ordenados = [...itens].sort((a, b) => (a.data || `${a.mesReferencia}-01`).localeCompare(b.data || `${b.mesReferencia}-01`));
       const table = el("table", { class: "data-table" });
       table.innerHTML = `<thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th class="num">Valor</th><th>Status</th></tr></thead>`;
+      const COLS_DD = [{ col: 0, tipo: "data" }, { col: 1, tipo: "texto" }, { col: 2, tipo: "texto" }, { col: 3, tipo: "num" }];
       const tbody = el("tbody");
       ordenados.forEach(l => {
         const cat = categorias.find(c => c.id === l.categoriaId);
@@ -2620,6 +2677,7 @@ function abrirDrillDownLancamentos(titulo, itens, categorias) {
         tbody.appendChild(tr);
       });
       table.appendChild(tbody);
+      ativarOrdenacaoTabela(table, "drilldown", COLS_DD);
       cont.appendChild(table);
     }
   });
@@ -4667,6 +4725,7 @@ async function renderDespesasView(container) {
 // a ser redesenhada, o filtro volta sozinho pro que estava antes.
 let _filtroLancamentosSalvo = {};
 
+const COLS_LISTA_LANC = [{ col: 0, tipo: "data" }, { col: 1, tipo: "texto" }, { col: 2, tipo: "texto" }, { col: 4, tipo: "num" }];
 async function renderListaLancamentos(container, { tipos, titulo, incluirCartao = false, addLabel = "+ Lançamento", addTipo = "receita" }) {
   const categorias = await DB.getAll("categorias");
   const contas = await DB.getAll("contas");
@@ -4716,6 +4775,7 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
   const wrap = el("div", { class: "table-wrap" });
   const table = el("table", { class: "data-table" });
   table.innerHTML = `<thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th>Tipo</th><th class="num">Valor</th><th>Status</th><th>Ações</th></tr></thead>`;
+  ativarOrdenacaoTabela(table, `lista-${titulo}`, COLS_LISTA_LANC);
   const tbody = el("tbody");
   table.appendChild(tbody);
   wrap.appendChild(table);
@@ -4770,6 +4830,7 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
       // Despesas e Lançamentos: despesa a vencer (não paga e ainda no prazo) em lilás, igual a Contas a Pagar.
       const despesaAVencer = l.tipo === "despesa" && !l.isTransferencia && l.status !== "Pago" && !despesaVencida(l);
       const tr = el("tr", { class: despesaVencida(l) ? "row-overdue" : (despesaAVencer ? "row-avencer" : "") });
+      tr.dataset.grupo = String(grupoOrdem(l)); // mantém vencidas / a vencer / pagas ao ordenar pelos títulos
       tr.dataset.valor = String(Math.abs(l.valor));
       tr.dataset.id = l.id;
       const dataLabel = l.data ? fmtDate(l.data) : mesRefLabel(l.mesReferencia);
@@ -4845,6 +4906,7 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
       tr.appendChild(tdAction);
       tbody.appendChild(tr);
     });
+    ordenarLinhasTabela(table, `lista-${titulo}`, COLS_LISTA_LANC);
     ativarSomaArrastar(tbody, {
       onExcluir: (ids, limparSelecao) => {
         Modal.confirm({
@@ -5587,7 +5649,7 @@ function excluirCategoria(cat) {
 let _cpMesFiltro = null; // início do período "YYYY-MM" ou "" pra todos os meses
 let _cpMesFimFiltro = null; // fim do período "YYYY-MM" (vazio = só o mês de início)
 let _cpStatusFiltro = ""; // "" | "naopago" | "vencido" | "aberto" | "pago"
-let _cpOrdem = "venc_asc"; // venc_asc | venc_desc | valor_asc | valor_desc
+let _cpOrdem = "venc_asc"; // venc_asc | venc_desc | valor_asc | valor_desc | desc_asc | desc_desc
 
 async function renderContasPagarView(container) {
   const categorias = await DB.getAll("categorias");
@@ -5633,7 +5695,9 @@ async function renderContasPagarView(container) {
     el("option", { value: "venc_asc" }, "Vencimento: mais antigo"),
     el("option", { value: "venc_desc" }, "Vencimento: mais recente"),
     el("option", { value: "valor_asc" }, "Valor: menor para maior"),
-    el("option", { value: "valor_desc" }, "Valor: maior para menor")
+    el("option", { value: "valor_desc" }, "Valor: maior para menor"),
+    el("option", { value: "desc_asc" }, "Descrição: A a Z"),
+    el("option", { value: "desc_desc" }, "Descrição: Z a A")
   ]);
   selOrdem.value = _cpOrdem;
   grupoOrdenar.appendChild(selOrdem);
@@ -5645,7 +5709,23 @@ async function renderContasPagarView(container) {
 
   const wrap = el("div", { class: "table-wrap" });
   const table = el("table", { class: "data-table" });
-  table.innerHTML = `<thead><tr><th>Tipo</th><th>Descrição</th><th>Categoria/Cartão</th><th>Vencimento</th><th class="num">Valor</th><th>Status</th><th>Pago em / conta</th><th></th></tr></thead>`;
+  // Cabeçalhos com setinha: clicar em Descrição, Vencimento ou Valor ordena (dentro de cada grupo); clicar de novo inverte
+  table.innerHTML = `<thead><tr><th>Tipo</th><th class="th-ordena" data-campo="desc" title="Ordenar por descrição">Descrição <span class="seta"></span></th><th>Categoria/Cartão</th><th class="th-ordena" data-campo="venc" title="Ordenar por vencimento">Vencimento <span class="seta"></span></th><th class="num th-ordena" data-campo="valor" title="Ordenar por valor">Valor <span class="seta"></span></th><th>Status</th><th>Pago em / conta</th><th></th></tr></thead>`;
+  const atualizarSetas = () => {
+    const [campo, dir] = _cpOrdem.split("_");
+    table.querySelectorAll(".th-ordena").forEach(th => {
+      const ativo = th.dataset.campo === campo;
+      th.classList.toggle("ativo", ativo);
+      th.querySelector(".seta").textContent = ativo ? (dir === "asc" ? "▲" : "▼") : "↕";
+    });
+  };
+  table.querySelector("thead").addEventListener("click", (ev) => {
+    const th = ev.target.closest(".th-ordena"); if (!th) return;
+    const [campo, dir] = _cpOrdem.split("_");
+    _cpOrdem = `${th.dataset.campo}_${campo === th.dataset.campo && dir === "asc" ? "desc" : "asc"}`;
+    selOrdem.value = _cpOrdem;
+    refresh();
+  });
   const tbody = el("tbody");
   table.appendChild(tbody);
   wrap.appendChild(table);
@@ -5741,12 +5821,17 @@ async function renderContasPagarView(container) {
     // Primeiro o grupo (vencidas, a vencer, pagas); dentro dele, a ordem escolhida.
     const porVenc = (a, b) => (a.vencimento || "").localeCompare(b.vencimento || "");
     const porValor = (a, b) => (Number(a.valor) || 0) - (Number(b.valor) || 0);
+    const semTags = (t) => String(t || "").replace(/<[^>]*>/g, "").replace(/🔁/g, "").trim();
+    const porDesc = (a, b) => semTags(a.descricao).localeCompare(semTags(b.descricao), "pt-BR", { sensitivity: "base", numeric: true });
     const criterio = {
       venc_asc: porVenc,
       venc_desc: (a, b) => porVenc(b, a),
       valor_asc: (a, b) => porValor(a, b) || porVenc(a, b),
-      valor_desc: (a, b) => porValor(b, a) || porVenc(a, b)
+      valor_desc: (a, b) => porValor(b, a) || porVenc(a, b),
+      desc_asc: (a, b) => porDesc(a, b) || porVenc(a, b),
+      desc_desc: (a, b) => porDesc(b, a) || porVenc(a, b)
     }[_cpOrdem] || porVenc;
+    atualizarSetas();
     itensConsolidados.sort((a, b) => (grupoOrdem(a) - grupoOrdem(b)) || criterio(a, b));
     let itensExibidos = itensConsolidados;
     if (_cpStatusFiltro === "pago") itensExibidos = itensExibidos.filter(i => i.pago);
@@ -6076,6 +6161,8 @@ async function renderPagamentosContaView(container) {
   table.innerHTML = `<thead><tr><th>Data</th><th>Descrição</th><th>Tipo</th><th>Conta</th><th class="num">Valor</th></tr></thead>`;
   const tbody = el("tbody");
   table.appendChild(tbody); wrap.appendChild(table); panel.appendChild(wrap);
+  const COLS_PC = [{ col: 0, tipo: "data" }, { col: 1, tipo: "texto" }, { col: 3, tipo: "texto" }, { col: 4, tipo: "num" }];
+  ativarOrdenacaoTabela(table, "pagamentosConta", COLS_PC);
   container.appendChild(panel);
 
   let todos = [];
@@ -6151,8 +6238,10 @@ async function renderPagamentosContaView(container) {
     });
     const total = lista.reduce((s, p) => s + p.valor, 0);
     const trT = el("tr", { style: "font-weight:800; background:var(--navy-light);" });
+    trT.dataset.fixa = "1"; // o total fica sempre no fim
     trT.innerHTML = `<td colspan="4">TOTAL (${lista.length} pagamento(s))</td><td class="num money">${fmtMoney(total)}</td>`;
     tbody.appendChild(trT);
+    ordenarLinhasTabela(table, "pagamentosConta", COLS_PC);
   }
   desenharChips();
   await refresh();
@@ -6168,6 +6257,7 @@ async function renderContasReceberView(container) {
   const wrap = el("div", { class: "table-wrap" });
   const table = el("table", { class: "data-table" });
   table.innerHTML = `<thead><tr><th>Cliente</th><th>Descrição</th><th>Vencimento</th><th class="num">Valor</th><th>Status</th><th></th></tr></thead>`;
+  const COLS_CR = [{ col: 0, tipo: "texto" }, { col: 1, tipo: "texto" }, { col: 2, tipo: "data" }, { col: 3, tipo: "num" }];
   const tbody = el("tbody");
   table.appendChild(tbody);
   wrap.appendChild(table);
@@ -6177,7 +6267,9 @@ async function renderContasReceberView(container) {
   const itens = await DB.getAll("contasReceber");
   const contas = await DB.getAll("contas");
   const hoje = todayISO();
-  itens.sort((a,b) => a.vencimento.localeCompare(b.vencimento));
+  // Igual a Contas a Pagar: vencidas, depois pendentes e as recebidas por último
+  const grupoCR = (i) => i.status === "Recebido" ? 2 : (i.vencimento < hoje ? 0 : 1);
+  itens.sort((a,b) => (grupoCR(a) - grupoCR(b)) || a.vencimento.localeCompare(b.vencimento));
 
   if (!itens.length) {
     const tr = el("tr", { class: "empty-row" });
@@ -6190,6 +6282,7 @@ async function renderContasReceberView(container) {
     const tr = el("tr", { class: status === "Vencido" ? "row-overdue" : "" });
     tr.dataset.valor = String(Math.abs(item.valor));
     tr.dataset.id = item.id;
+    tr.dataset.grupo = String(grupoCR(item));
     tr.innerHTML = `
       <td>${item.cliente}</td>
       <td>${item.descricao}</td>
@@ -6207,6 +6300,7 @@ async function renderContasReceberView(container) {
     tr.appendChild(tdAction);
     tbody.appendChild(tr);
   });
+  ativarOrdenacaoTabela(table, "contasReceber", COLS_CR);
   ativarSomaArrastar(tbody, {
     onExcluir: (ids, limparSelecao) => {
       Modal.confirm({
