@@ -438,6 +438,7 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .th-ordena:hover{color:var(--text);}
 .th-ordena .seta{font-size:10px; opacity:.45; margin-left:3px;}
 .th-ordena.ativo .seta{opacity:1; color:var(--blue);}
+.resumo-lista-cards .grid-cards{margin:0 0 14px;}
 .resumo-lista{display:flex; flex-wrap:wrap; align-items:center; gap:6px 18px; font-size:13px; color:var(--text-muted); margin:-4px 0 12px;}
 .resumo-lista b{color:var(--text);}
 .resumo-lista b.money{font-weight:700;}
@@ -2132,9 +2133,9 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "8.3"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION = "8.4"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
 const APP_VERSION_DATA = "02/12/2026";
-const APP_VERSION_DESC = "Contas a Pagar: Receita do mês soma o recebido e o que ainda vai entrar";
+const APP_VERSION_DESC = "Filtro de período com \"Mês\" (um mês de uma vez) antes do \"de / até\", que vale quando preenchido";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
   if (badge) {
@@ -4807,7 +4808,7 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
       el("button", { class: "btn-accent", onclick: () => abrirNovoLancamento(addTipo) }, addLabel)
     ])
   ]));
-  const resumoLista = el("div", { class: "resumo-lista" });
+  const resumoLista = el("div", { class: "resumo-lista-cards" });
   panel.appendChild(resumoLista);
   const wrap = el("div", { class: "table-wrap" });
   const table = el("table", { class: "data-table" });
@@ -4968,11 +4969,30 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
       const soma = (arr, f = (l) => l.valor) => arr.reduce((s, l) => s + (Number(f(l)) || 0), 0);
       const recR = soma(rec.filter(l => l.status === "Recebido"));
       const pagD = soma(desp.filter(l => l.tipo === "despesa"), valorJaPago) + soma(desp.filter(l => l.tipo === "compra_cartao"));
-      const partes = [];
-      if (rec.length) partes.push(`<span><b>${rec.length}</b> receita(s) · total <b class="money info">${fmtMoney(soma(rec))}</b> · recebido ${fmtMoney(recR)} · pendente ${fmtMoney(soma(rec) - recR)}</span>`);
-      if (desp.length) partes.push(`<span><b>${desp.length}</b> despesa(s) · total <b class="money neg">${fmtMoney(soma(desp))}</b>${tipos.includes("despesa") && !incluirCartao ? ` · pago ${fmtMoney(pagD)} · em aberto ${fmtMoney(soma(desp) - pagD)}` : ""}</span>`);
-      if (rec.length && desp.length) { const sd = soma(rec) - soma(desp); partes.push(`<span>saldo <b class="money ${sd >= 0 ? "info" : "neg"}">${fmtMoney(sd)}</b></span>`); }
-      resumoLista.innerHTML = partes.length ? `${per ? `<span class="badge blue">${rotuloPer(selPv.value, per)}</span>` : ""}${partes.join("")}` : "";
+      const rotPer = per ? rotuloPer(selPv.value, per) : "Todo o período";
+      const totRec = soma(rec), totDesp = soma(desp);
+      const grid = el("div", { class: "grid-cards" });
+      const soReceita = tipos.length === 1 && tipos[0] === "receita";
+      const soDespesa = !tipos.includes("receita");
+      if (soReceita) {
+        const atrasoRec = soma(rec.filter(l => l.status !== "Recebido" && l.data && l.data < hojeLista));
+        grid.appendChild(kpiCard(per === "mes" ? "Receitas do mês" : "Receitas do período", fmtMoney(totRec), `${rotPer} · ${rec.length} lançamento(s)`, "info"));
+        grid.appendChild(kpiCard("Já recebido", fmtMoney(recR), "", "pos"));
+        grid.appendChild(kpiCard("A receber", fmtMoney(totRec - recR), "", totRec - recR > 0 ? "info" : "pos"));
+        grid.appendChild(kpiCard("Em atraso", fmtMoney(atrasoRec), "Pendentes com data já passada", atrasoRec > 0 ? "warn" : "pos"));
+      } else if (soDespesa) {
+        const vencD = soma(desp.filter(l => l.tipo === "despesa" && despesaVencida(l)), valorRestante);
+        grid.appendChild(kpiCard(per === "mes" ? "Despesas do mês" : "Despesas do período", fmtMoney(totDesp), `${rotPer} · ${desp.length} lançamento(s)`, "neg"));
+        grid.appendChild(kpiCard("Já pago", fmtMoney(pagD), "", "pos"));
+        grid.appendChild(kpiCard("Em aberto", fmtMoney(Math.max(0, totDesp - pagD)), "", totDesp - pagD > 0.004 ? "warn" : "pos"));
+        grid.appendChild(kpiCard("Vencido", fmtMoney(vencD), "Em atraso, falta pagar", vencD > 0 ? "neg" : "pos"));
+      } else {
+        const sd = totRec - totDesp;
+        grid.appendChild(kpiCard("Receitas", fmtMoney(totRec), `recebido ${fmtMoney(recR)}`, "info"));
+        grid.appendChild(kpiCard("Despesas", fmtMoney(totDesp), `pago ${fmtMoney(pagD)}`, "neg"));
+        grid.appendChild(kpiCard("Saldo", fmtMoney(sd), rotPer, sd >= 0 ? "info" : "neg"));
+      }
+      resumoLista.innerHTML = ""; resumoLista.appendChild(grid);
     }
     ativarSomaArrastar(tbody, {
       onExcluir: (ids, limparSelecao) => {
@@ -5737,15 +5757,9 @@ async function renderContasPagarView(container) {
   ]));
 
   const filtroWrap = el("div", { class: "filtro-linha", style: "display:flex; align-items:center; gap:8px; margin-bottom:14px; flex-wrap:wrap;" });
-  // Período: de um mês até outro (ex.: janeiro a março). Para um mês só, deixe os dois iguais.
-  filtroWrap.appendChild(el("label", { style: "font-size:12.5px; color:var(--text-muted); margin:0;" }, "De:"));
-  const inputMes = criarSeletorMes(_cpMesFiltro, "Mês inicial");
-  filtroWrap.appendChild(inputMes);
-  filtroWrap.appendChild(el("label", { style: "font-size:12.5px; color:var(--text-muted); margin:0;" }, "até:"));
-  const inputMesFim = criarSeletorMes(_cpMesFimFiltro, "Mês final");
-  filtroWrap.appendChild(inputMesFim);
-  filtroWrap.appendChild(el("button", { class: "btn-secondary btn-hoje", type: "button", title: "Ir para o mês atual",
-    onclick: () => { const m = currentMesRef(); _cpMesFiltro = m; _cpMesFimFiltro = m; inputMes.value = m; inputMesFim.value = m; refresh(); } }, "Hoje"));
+  // Período: um mês só ("Mês") ou de um mês até outro ("de / até", que vale quando preenchido)
+  const periodoCP = criarCamposPeriodo(filtroWrap, { ini: _cpMesFiltro, fim: _cpMesFimFiltro,
+    aoMudar: (a, b) => { _cpMesFiltro = a; _cpMesFimFiltro = b; refresh(); } });
   const btnTodos = el("button", { class: "btn-secondary", style: "font-size:12px; padding:6px 10px;" }, "Ver todos os meses");
   filtroWrap.appendChild(btnTodos);
   filtroWrap.appendChild(el("label", { style: "font-size:12.5px; color:var(--text-muted); margin:0 0 0 8px;" }, "Status:"));
@@ -5838,7 +5852,7 @@ async function renderContasPagarView(container) {
     kpisWrap.innerHTML = "";
     const grid = el("div", { class: "grid-cards" });
     const umMesSo = !perIni || perIni === perFim;
-    grid.appendChild(kpiCard(umMesSo ? "Receita do mês" : "Receita do período", fmtMoney(totalReceita),
+    grid.appendChild(kpiCard(!perIni ? "Receita (todos os meses)" : umMesSo ? "Receita do mês" : "Receita do período", fmtMoney(totalReceita),
       `${!perIni ? "Todos os meses" : (umMesSo ? mesRefLabel(perIni) : `${mesRefLabel(perIni)} a ${mesRefLabel(perFim)}`)} · recebido ${fmtMoney(totalRecebido)} · a receber ${fmtMoney(totalReceita - totalRecebido)}`, "info"));
     grid.appendChild(kpiCard("Despesas previstas", fmtMoney(totalDespesaPrevista), "Contas + despesas + faturas", "neg"));
     grid.appendChild(kpiCard("Já pago", fmtMoney(totalJaPago), "", "pos"));
@@ -5962,14 +5976,7 @@ async function renderContasPagarView(container) {
     ativarSomaArrastar(tbody);
   }
 
-  inputMes.addEventListener("change", () => {
-    _cpMesFiltro = inputMes.value;
-    // Se o fim ficou vazio ou antes do início, acompanha o início (vira um mês só).
-    if (!_cpMesFimFiltro || (_cpMesFiltro && _cpMesFimFiltro < _cpMesFiltro)) { _cpMesFimFiltro = _cpMesFiltro; inputMesFim.value = _cpMesFiltro; }
-    refresh();
-  });
-  inputMesFim.addEventListener("change", () => { _cpMesFimFiltro = inputMesFim.value; refresh(); });
-  btnTodos.addEventListener("click", () => { _cpMesFiltro = ""; _cpMesFimFiltro = ""; inputMes.value = ""; inputMesFim.value = ""; refresh(); });
+  btnTodos.addEventListener("click", () => periodoCP.definir("", ""));
   selStatus.addEventListener("change", () => { _cpStatusFiltro = selStatus.value; refresh(); });
   selOrdem.addEventListener("change", () => { _cpOrdem = selOrdem.value; refresh(); });
 
@@ -7339,22 +7346,37 @@ function criarSeletorMes(valor, titulo) {
   return wrap;
 }
 
+// Período: "Mês" escolhe um mês só, de uma vez. "De / até" escolhe um intervalo
+// e, quando preenchido, é ele que vale (o "Mês" fica em branco).
 function criarCamposPeriodo(container, { ini, fim, aoMudar }) {
-  const rot = (t) => el("label", { style: "font-size:12.5px; color:var(--text-muted); margin:0;" }, t);
-  const inIni = criarSeletorMes(ini || "", "Mês inicial");
-  const inFim = criarSeletorMes(fim || "", "Mês final");
-  container.appendChild(rot("De:")); container.appendChild(inIni);
+  const rot = (t, extra) => el("label", { style: "font-size:12.5px; color:var(--text-muted); margin:0;" + (extra || "") }, t);
+  const inMes = criarSeletorMes("", "Mês");
+  const inIni = criarSeletorMes("", "Mês inicial");
+  const inFim = criarSeletorMes("", "Mês final");
+  const mostrar = (a, b) => {
+    const umMes = !!a && (a === b || !b);
+    inMes.value = umMes ? a : ""; inIni.value = umMes ? "" : (a || ""); inFim.value = umMes ? "" : (b || "");
+  };
+  mostrar(ini, fim);
+  container.appendChild(rot("Mês:")); container.appendChild(inMes);
+  container.appendChild(rot("ou de:", " margin-left:6px;")); container.appendChild(inIni);
   container.appendChild(rot("até:")); container.appendChild(inFim);
   // "Hoje": volta para o mês atual
   container.appendChild(el("button", { class: "btn-secondary btn-hoje", type: "button", title: "Ir para o mês atual",
-    onclick: () => { const m = currentMesRef(); inIni.value = m; inFim.value = m; aoMudar(m, m); } }, "Hoje"));
+    onclick: () => { const m = currentMesRef(); mostrar(m, m); aoMudar(m, m); } }, "Hoje"));
+  inMes.addEventListener("change", () => { inIni.value = ""; inFim.value = ""; aoMudar(inMes.value, inMes.value); });
+  const mudouIntervalo = () => {
+    if (!inIni.value && !inFim.value) { aoMudar(inMes.value, inMes.value); return; }
+    inMes.value = "";
+    aoMudar(inIni.value || inFim.value, inFim.value || inIni.value);
+  };
   inIni.addEventListener("change", () => {
-    if (!inFim.value || (inIni.value && inFim.value < inIni.value)) inFim.value = inIni.value;
-    aoMudar(inIni.value, inFim.value);
+    if (inIni.value && inFim.value && inFim.value < inIni.value) inFim.value = inIni.value;
+    mudouIntervalo();
   });
-  inFim.addEventListener("change", () => aoMudar(inIni.value, inFim.value));
+  inFim.addEventListener("change", mudouIntervalo);
   return {
-    definir(a, b) { inIni.value = a || ""; inFim.value = b || ""; aoMudar(inIni.value, inFim.value); }
+    definir(a, b) { mostrar(a, b); aoMudar(a || "", b || a || ""); }
   };
 }
 
