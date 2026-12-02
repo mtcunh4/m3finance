@@ -2132,9 +2132,9 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "8.2"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
-const APP_VERSION_DATA = "05/11/2026";
-const APP_VERSION_DESC = "Receitas futuras ficam Pendente; Receitas, Despesas e Lançamentos com filtro por ano, semestre, trimestre ou mês e resumo dos totais";
+const APP_VERSION = "8.3"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION_DATA = "02/12/2026";
+const APP_VERSION_DESC = "Contas a Pagar: Receita do mês soma o recebido e o que ainda vai entrar";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
   if (badge) {
@@ -5820,11 +5820,12 @@ async function renderContasPagarView(container) {
     // entra de novo: a própria conta a pagar já mostra o valor e quanto foi pago (senão contaria em dobro).
     const ehPagamentoDeContaPagar = (l) => l.obs === "Pagamento de conta a pagar";
     const despesasDoMes = todosLancamentos.filter(l => l.tipo === "despesa" && !ehPagamentoDeContaPagar(l) && bateMes(mesEfetivoDoLancamento(l)));
-    const receitasDoMes = todosLancamentos.filter(l => l.tipo === "receita" && bateMes(mesEfetivoDoLancamento(l)) && l.status === "Recebido");
+    const receitasDoMes = todosLancamentos.filter(l => l.tipo === "receita" && bateMes(mesEfetivoDoLancamento(l)));
     const faturasDoMes = todasFaturas.filter(f => bateMesPorData(f.vencISO) && f.status !== "Crédito");
 
     // --- KPIs ---
     const totalReceita = receitasDoMes.reduce((s, l) => s + l.valor, 0);
+    const totalRecebido = receitasDoMes.filter(l => l.status === "Recebido").reduce((s, l) => s + l.valor, 0);
     const totalDespesaAvulsa = despesasDoMes.reduce((s, l) => s + l.valor, 0);
     const totalContasPagar = cpDoMes.reduce((s, i) => s + i.valor, 0);
     const totalFaturas = faturasDoMes.reduce((s, f) => s + f.total, 0);
@@ -5838,7 +5839,7 @@ async function renderContasPagarView(container) {
     const grid = el("div", { class: "grid-cards" });
     const umMesSo = !perIni || perIni === perFim;
     grid.appendChild(kpiCard(umMesSo ? "Receita do mês" : "Receita do período", fmtMoney(totalReceita),
-      !perIni ? "Todos os meses" : (umMesSo ? mesRefLabel(perIni) : `${mesRefLabel(perIni)} a ${mesRefLabel(perFim)}`), "info"));
+      `${!perIni ? "Todos os meses" : (umMesSo ? mesRefLabel(perIni) : `${mesRefLabel(perIni)} a ${mesRefLabel(perFim)}`)} · recebido ${fmtMoney(totalRecebido)} · a receber ${fmtMoney(totalReceita - totalRecebido)}`, "info"));
     grid.appendChild(kpiCard("Despesas previstas", fmtMoney(totalDespesaPrevista), "Contas + despesas + faturas", "neg"));
     grid.appendChild(kpiCard("Já pago", fmtMoney(totalJaPago), "", "pos"));
     grid.appendChild(kpiCard("Em aberto", fmtMoney(Math.max(0, totalEmAberto)), "", totalEmAberto > 0 ? "warn" : "pos"));
