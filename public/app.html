@@ -441,6 +441,12 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .cf-barra{height:8px; border-radius:6px; background:var(--bg-soft); overflow:hidden;}
 .cf-barra span{display:block; height:100%; border-radius:6px; background:var(--red); opacity:.75;}
 tr.cf-total td{border-top:2px solid var(--border);}
+.an-lista{display:flex; flex-direction:column; gap:6px; max-height:300px; overflow:auto; padding:2px;}
+.an-item{display:flex !important; align-items:center; gap:12px; padding:9px 12px; border:1px solid var(--border); border-radius:10px; background:var(--input-bg); margin:0 !important; font-weight:500 !important; cursor:pointer; text-align:left; color:var(--text); font-size:13px;}
+.an-item input{width:auto !important; margin:0;}
+button.an-item:hover{border-color:var(--accent);}
+.an-resumo{display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; margin-top:10px; padding:10px 12px; border-radius:10px; background:var(--bg-soft); font-size:13px; color:var(--text-muted);}
+.an-resumo b{color:var(--text);}
 select.cf-classe{font-size:12px; padding:5px 8px; border-radius:8px; background:var(--input-bg); color:var(--text); border:1px solid var(--border); width:auto;}
 .cf-tabela td.num{white-space:nowrap;}
 .resumo-lista-cards .grid-cards{margin:0 0 14px;}
@@ -2154,8 +2160,8 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "8.5"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
-const APP_VERSION_DATA = "02/12/2026";
+const APP_VERSION = "8.6"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION_DATA = "10/12/2026";
 const APP_VERSION_DESC = "Filtro de período com \"Mês\" (um mês de uma vez) antes do \"de / até\", que vale quando preenchido";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
@@ -3297,6 +3303,133 @@ function excluirCartao(cartao, aoExcluir) {
 }
 
 /* ---------- Extrato do cartão: lançamentos do mês atual + meses futuros ---------- */
+/* ---------- Antecipação de parcelas do cartão ----------
+   O usuário escolhe quais parcelas futuras de uma compra quer antecipar e quanto o banco
+   cobrou. Vira uma linha só na fatura escolhida ("Antecipação: …") e as parcelas
+   antecipadas saem dos meses seguintes. A linha guarda as parcelas tiradas em
+   "antecipacao", para poder desfazer. */
+function mesmaCompraCartao(a, b) {
+  if (a.compraId || b.compraId) return !!a.compraId && a.compraId === b.compraId;
+  return a.cartaoId === b.cartaoId && (a.descricao || "") === (b.descricao || "") && (a.totalParcelas || 1) === (b.totalParcelas || 1);
+}
+function parcelasParaAntecipar(base, todas, mesFatura) {
+  return todas.filter(x => !x.antecipacao && x.id !== base.id && mesmaCompraCartao(x, base) && x.mesReferencia > mesFatura)
+    .sort((a, b) => a.mesReferencia.localeCompare(b.mesReferencia) || (a.numero || 0) - (b.numero || 0));
+}
+function rotuloNumerosParcelas(lista, total) {
+  const nums = lista.map(x => x.numero).filter(n => n).sort((a, b) => a - b);
+  if (!nums.length) return `${lista.length} parcela(s)`;
+  const seguidos = nums.every((n, i) => i === 0 || n === nums[i - 1] + 1);
+  const de = total ? ` de ${total}` : "";
+  if (nums.length === 1) return `parc. ${nums[0]}${de}`;
+  return seguidos ? `parc. ${nums[0]} a ${nums[nums.length - 1]}${de}` : `parc. ${nums.join(", ")}${de}`;
+}
+async function abrirAntecipacaoParcelas(cartao, base, mesFatura, aoTerminar) {
+  const todas = (await DB.getAll("parcelas")).filter(x => x.cartaoId === cartao.id);
+  const futuras = parcelasParaAntecipar(base, todas, mesFatura);
+  if (!futuras.length) { showToast("Esta compra não tem parcelas depois desta fatura para antecipar.", "error"); return; }
+  const meses = [0, 1, 2].map(i => addMeses(mesFatura, i)).filter(m => m < futuras[0].mesReferencia);
+  const bodyHtml = `
+    <p class="section-note" style="margin-top:0;"><strong>${escaparTexto(base.descricao || "")}</strong>${base.totalParcelas > 1 ? ` · nesta fatura está a parcela ${base.numero}/${base.totalParcelas}` : ""}</p>
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin:6px 0;">
+      <label style="margin:0; font-weight:700;">Quais parcelas você antecipou?</label>
+      <span style="display:flex; gap:6px;">
+        <button type="button" class="btn-secondary" id="an_todas" style="padding:4px 10px; font-size:12px;">Marcar todas</button>
+        <button type="button" class="btn-secondary" id="an_nenhuma" style="padding:4px 10px; font-size:12px;">Desmarcar</button>
+      </span>
+    </div>
+    <div id="an_lista" class="an-lista">
+      ${futuras.map(x => `<label class="an-item"><input type="checkbox" value="${x.id}" checked> <span>${x.numero && x.totalParcelas ? `${x.numero}/${x.totalParcelas}` : "Parcela"}</span><span style="color:var(--text-muted)">${mesRefLabel(x.mesReferencia)}</span><span class="money" style="margin-left:auto">${fmtMoney(x.valor)}</span></label>`).join("")}
+    </div>
+    <div class="form-grid" style="margin-top:12px;">
+      <div class="field"><label>Lançar a antecipação na fatura de</label><select id="an_mes">${meses.map(m => `<option value="${m}">${mesRefLabel(m)}</option>`).join("")}</select></div>
+      <div class="field"><label>Valor cobrado pelo banco (R$)</label><input id="an_valor" type="text" placeholder="0,00"></div>
+    </div>
+    <div id="an_resumo" class="an-resumo"></div>`;
+  Modal.open({
+    title: "Antecipar parcelas",
+    sub: `${cartao.nome} · as parcelas marcadas saem dos próximos meses e entram como uma linha só na fatura escolhida.`,
+    bodyHtml,
+    onMount: (body) => {
+      const inValor = body.querySelector("#an_valor");
+      const marcadas = () => [...body.querySelectorAll("#an_lista input:checked")].map(c => futuras.find(x => x.id === c.value));
+      let valorMexido = false;
+      const soma = () => Math.round(marcadas().reduce((s, x) => s + x.valor, 0) * 100) / 100;
+      const resumo = () => {
+        const s = soma();
+        if (!valorMexido) { inValor.value = s.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); inValor.dataset.valorNumerico = String(s); }
+        const v = lerValorMascarado(inValor);
+        const desc = Math.round((s - v) * 100) / 100;
+        body.querySelector("#an_resumo").innerHTML = marcadas().length
+          ? `<span>${marcadas().length} parcela(s) · soma <b>${fmtMoney(s)}</b></span><span>${desc > 0.004 ? `desconto <b class="money pos">${fmtMoney(desc)}</b>` : desc < -0.004 ? `cobrado a mais <b class="money neg">${fmtMoney(-desc)}</b>` : "sem desconto"}</span>`
+          : `<span>Marque pelo menos uma parcela.</span>`;
+      };
+      aplicarMascaraMoeda(inValor, soma());
+      body.querySelectorAll("#an_lista input").forEach(c => c.addEventListener("change", resumo));
+      body.querySelector("#an_todas").onclick = () => { body.querySelectorAll("#an_lista input").forEach(c => c.checked = true); resumo(); };
+      body.querySelector("#an_nenhuma").onclick = () => { body.querySelectorAll("#an_lista input").forEach(c => c.checked = false); resumo(); };
+      inValor.addEventListener("input", () => { valorMexido = true; resumo(); });
+      resumo();
+    },
+    actions: [
+      { label: "Cancelar", class: "btn-secondary", onClick: () => { Modal.close(); if (aoTerminar) aoTerminar(); } },
+      { label: "Lançar antecipação", class: "btn-primary", onClick: async () => {
+        const ids = [...document.querySelectorAll("#an_lista input:checked")].map(c => c.value);
+        const alvo = futuras.filter(x => ids.includes(x.id));
+        if (!alvo.length) return showToast("Marque pelo menos uma parcela", "error");
+        const valor = lerValorMascarado(document.getElementById("an_valor"));
+        if (!(valor > 0)) return showToast("Informe o valor cobrado", "error");
+        const mes = document.getElementById("an_mes").value;
+        if (alvo.some(x => x.mesReferencia <= mes)) return showToast("A fatura da antecipação precisa ser antes das parcelas antecipadas", "error");
+        const somaOrig = Math.round(alvo.reduce((s, x) => s + x.valor, 0) * 100) / 100;
+        const nova = {
+          id: "antec_" + uid(), compraId: null, cartaoId: cartao.id, numero: 1, totalParcelas: 1, valor,
+          mesReferencia: mes, categoriaId: base.categoriaId, descricao: `Antecipação: ${base.descricao} (${rotuloNumerosParcelas(alvo, base.totalParcelas)})`,
+          antecipacao: { compraId: base.compraId || null, data: todayISO(), valorOriginal: somaOrig, desconto: Math.round((somaOrig - valor) * 100) / 100, parcelas: alvo }
+        };
+        await DB.put("parcelas", nova);
+        await DB.deleteMany("parcelas", alvo.map(x => x.id));
+        await logAction("editar", "cartao", `Antecipação de ${alvo.length} parcela(s) de "${base.descricao}" (${cartao.nome}): ${fmtMoney(somaOrig)} por ${fmtMoney(valor)} na fatura de ${mesRefLabel(mes)}`);
+        Modal.close();
+        showToast(`Antecipação lançada: ${alvo.length} parcela(s) saíram dos próximos meses`, "success");
+        if (aoTerminar) aoTerminar(mes);
+      } }
+    ]
+  });
+}
+function desfazerAntecipacao(p, aoTerminar) {
+  const a = p.antecipacao || {};
+  const lista = Array.isArray(a.parcelas) ? a.parcelas : [];
+  Modal.confirm({
+    title: "Desfazer antecipação",
+    message: `As ${lista.length} parcela(s) voltam para os meses originais e a linha "${p.descricao}" sai desta fatura. Continuar?`,
+    confirmLabel: "Desfazer",
+    onConfirm: async () => {
+      if (lista.length) await DB.bulkPut("parcelas", lista.map(x => ({ ...x, antecipacao: null })));
+      await DB.delete("parcelas", p.id);
+      await logAction("editar", "cartao", `Antecipação desfeita: ${p.descricao}`);
+      showToast("Antecipação desfeita", "success");
+      if (aoTerminar) aoTerminar();
+    }
+  });
+}
+function abrirEscolherCompraAntecipar(cartao, parcelasCartao, mesFatura, aoTerminar) {
+  const doMes = parcelasCartao.filter(x => x.mesReferencia === mesFatura && !x.antecipacao)
+    .map(x => ({ x, n: parcelasParaAntecipar(x, parcelasCartao, mesFatura).length })).filter(o => o.n > 0)
+    .sort((a, b) => (a.x.descricao || "").localeCompare(b.x.descricao || ""));
+  Modal.open({
+    title: "Antecipar parcelas",
+    sub: `${cartao.nome} · fatura de ${mesRefLabel(mesFatura)}. Escolha a compra que você antecipou.`,
+    bodyHtml: doMes.length ? `<div class="an-lista">${doMes.map(o => `<button type="button" class="an-item an-escolha" data-id="${o.x.id}"><span><b>${escaparTexto(o.x.descricao || "")}</b></span><span style="color:var(--text-muted)">${o.x.numero}/${o.x.totalParcelas} · faltam ${o.n} depois desta</span><span class="money" style="margin-left:auto">${fmtMoney(o.x.valor)}/mês</span></button>`).join("")}</div>`
+      : `<p class="section-note">Nenhuma compra desta fatura tem parcelas nos meses seguintes.</p>`,
+    onMount: (body) => body.querySelectorAll(".an-escolha").forEach(b => b.addEventListener("click", () => {
+      const x = doMes.find(o => o.x.id === b.dataset.id).x;
+      abrirAntecipacaoParcelas(cartao, x, mesFatura, aoTerminar);
+    })),
+    actions: [{ label: "Cancelar", class: "btn-secondary", onClick: () => { Modal.close(); if (aoTerminar) aoTerminar(); } }]
+  });
+}
+
 async function abrirExtratoCartao(cartao, mesInicial = null) {
   let parcelas = (await DB.getAll("parcelas")).filter(p => p.cartaoId === cartao.id);
   let categorias = await DB.getAll("categorias");
@@ -3330,6 +3463,7 @@ async function abrirExtratoCartao(cartao, mesInicial = null) {
       </select>
       </div>
       <button id="btnNovaCompraExtrato" class="btn-accent" style="padding:6px 12px; font-size:12.5px;">+ Nova Compra</button>
+      <button id="btnAnteciparExtrato" class="btn-secondary" style="padding:6px 12px; font-size:12.5px;" title="Lançar a antecipação de parcelas de uma compra">⏩ Antecipar parcelas</button>
       <button id="btnDetectarDuplicados" class="btn-secondary" style="padding:6px 12px; font-size:12.5px;">Detectar duplicados neste mês</button>
       <button id="btnDetectarDuplicadosTodos" class="btn-secondary" style="padding:6px 12px; font-size:12.5px;">Detectar duplicados em todos os meses</button>
     </div>
@@ -3351,6 +3485,7 @@ async function abrirExtratoCartao(cartao, mesInicial = null) {
       ordenacaoEl.addEventListener("change", () => { ordenacaoAtiva = ordenacaoEl.value; renderConteudo(); });
       body.querySelector("#btnNovaCompraExtrato").addEventListener("click", () => abrirNovaCompraExtrato(cartao, categorias, mesAtivo, recarregarDados));
       body.querySelector("#btnDetectarDuplicados").addEventListener("click", () => detectarDuplicadosNoMes());
+      body.querySelector("#btnAnteciparExtrato").addEventListener("click", () => abrirEscolherCompraAntecipar(cartao, parcelas, mesAtivo, voltarAoExtrato));
       body.querySelector("#btnDetectarDuplicadosTodos").addEventListener("click", () => detectarDuplicadosEmTodosOsMeses());
 
       async function recarregarDados() {
@@ -3360,6 +3495,7 @@ async function abrirExtratoCartao(cartao, mesInicial = null) {
         // isso adia pro próximo "tick", depois que esse fechamento já rodou.
         setTimeout(() => abrirExtratoCartao(cartao, mesAtivo), 0);
       }
+      function voltarAoExtrato(mes) { setTimeout(() => abrirExtratoCartao(cartao, mes || mesAtivo), 0); }
 
       function renderTabs() {
         tabsEl.innerHTML = "";
@@ -3542,14 +3678,21 @@ async function abrirExtratoCartao(cartao, mesInicial = null) {
             checkbox,
             el("div", {}, [
               el("strong", {}, p.descricao),
-              el("span", { style: "color:var(--text-muted); margin-left:8px;" }, `${p.numero}/${p.totalParcelas} · ${cat ? cat.nome : "Sem categoria"}`)
+              el("span", { style: "color:var(--text-muted); margin-left:8px;" }, p.antecipacao
+                ? `antecipação · ${p.antecipacao.desconto > 0.004 ? "desconto de " + fmtMoney(p.antecipacao.desconto) : "sem desconto"} · ${cat ? cat.nome : "Sem categoria"}`
+                : `${p.numero}/${p.totalParcelas} · ${cat ? cat.nome : "Sem categoria"}`)
             ])
           ]);
           item.appendChild(esquerda);
           const direita = el("div", { style: "display:flex; align-items:center; gap:8px;" });
           direita.appendChild(el("span", { class: "money" }, fmtMoney(p.valor)));
-          direita.appendChild(renderKebabMenu([
+          const nFuturas = p.antecipacao ? 0 : parcelasParaAntecipar(p, parcelas, mesAtivo).length;
+          direita.appendChild(renderKebabMenu(p.antecipacao ? [
+            { label: "Editar valor / descrição", onClick: () => abrirEditarParcelaCartao(p, categorias, recarregarDados) },
+            { label: "Desfazer antecipação (as parcelas voltam)", danger: true, onClick: () => desfazerAntecipacao(p, recarregarDados) }
+          ] : [
             { label: "Editar", onClick: () => abrirEditarParcelaCartao(p, categorias, recarregarDados) },
+            ...(nFuturas ? [{ label: `Antecipar parcelas (faltam ${nFuturas} depois desta)`, onClick: () => abrirAntecipacaoParcelas(cartao, p, mesAtivo, voltarAoExtrato) }] : []),
             { label: p.totalParcelas > 1 ? "Excluir só esta parcela" : "Excluir", danger: true, onClick: () => excluirParcelaCartao(p, false, recarregarDados) },
             ...(p.totalParcelas > 1 ? [{ label: "Excluir a compra inteira (todas as parcelas)", danger: true, onClick: () => excluirParcelaCartao(p, true, recarregarDados) }] : [])
           ]));
@@ -4849,7 +4992,7 @@ async function renderListaLancamentos(container, { tipos, titulo, incluirCartao 
     if (incluirCartao) {
       const parcelas = await DB.getAll("parcelas");
       itensCartao = parcelas.map(p => ({
-        id: p.id, tipo: "compra_cartao", data: null, descricao: `${p.descricao} (${p.numero}/${p.totalParcelas})`,
+        id: p.id, tipo: "compra_cartao", data: null, descricao: p.antecipacao ? p.descricao : `${p.descricao} (${p.numero}/${p.totalParcelas})`,
         categoriaId: p.categoriaId, valor: p.valor, status: "Compra no cartão", mesReferencia: p.mesReferencia,
         cartaoId: p.cartaoId, compraId: p.compraId
       }));
