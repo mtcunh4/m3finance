@@ -433,6 +433,13 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .field .info-parcela .opc-rep{display:flex !important; flex-direction:row; align-items:center; gap:8px; font-size:13px; font-weight:500; color:var(--text); margin:2px 0; cursor:pointer;}
 .field .info-parcela .opc-rep input{width:15px !important; height:15px; padding:0 !important; margin:0; flex:none; border:none; box-shadow:none; outline:none;}
 .info-parcela-serie{color:var(--text-muted); font-size:12.5px;}
+.serie-valores{display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin:6px 0 4px;}
+.serie-valores > div{background:var(--card-bg); border:1px solid var(--border); border-radius:9px; padding:7px 10px; display:flex; flex-direction:column; gap:1px;}
+.serie-valores span{font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--text-muted);}
+.serie-valores b{font-size:15px; color:var(--text);}
+.serie-valores b.money.pos{color:var(--green);} .serie-valores b.money.warn{color:var(--amber-ink);}
+.serie-valores small{font-size:11px; color:var(--text-muted);}
+@media (max-width:560px){ .serie-valores{grid-template-columns:1fr;} }
 .parcela-tag{display:inline-block; font-size:11px; font-weight:700; padding:1px 7px; border-radius:99px; background:var(--avencer-badge-bg); color:var(--avencer-badge); margin-left:4px;}
 .th-ordena{cursor:pointer; user-select:none; white-space:nowrap;}
 .th-ordena:hover{color:var(--text);}
@@ -2160,8 +2167,8 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "8.6"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
-const APP_VERSION_DATA = "10/12/2026";
+const APP_VERSION = "8.7"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION_DATA = "22/12/2026";
 const APP_VERSION_DESC = "Filtro de período com \"Mês\" (um mês de uma vez) antes do \"de / até\", que vale quando preenchido";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
@@ -3112,11 +3119,28 @@ function abrirEditarParcelaCartao(parcela, categorias, aoSalvar) {
         </select></div>` : ""}
       <div class="field full"><label>Mês desta parcela na fatura</label><input id="ep_mes" type="month" value="${parcela.mesReferencia}"></div>
     </div>
+    ${temVariasParcelas ? `<div class="info-parcela" style="margin-top:10px;"><div class="info-parcela-topo">💳 Compra em ${parcela.totalParcelas}x · parcela ${parcela.numero} de ${parcela.totalParcelas}</div><div class="info-parcela-serie" id="ep_serie">Carregando os valores…</div></div>` : ""}
     <p class="section-note" style="margin-top:8px;">${temVariasParcelas ? `O mês afeta só a parcela ${parcela.numero}/${parcela.totalParcelas}. O valor vale para o que você escolher acima. <strong>Descrição e categoria, se você mudar, são replicadas nas outras parcelas dessa mesma compra também</strong> (passadas e futuras).` : "Essa é uma compra à vista (1 parcela só)."}</p>`;
   Modal.open({
     title: "Editar lançamento do cartão",
     bodyHtml,
-    onMount: (body) => { aplicarMascaraMoeda(body.querySelector("#ep_valor"), valorAbs); },
+    onMount: (body) => {
+      aplicarMascaraMoeda(body.querySelector("#ep_valor"), valorAbs);
+      if (temVariasParcelas) DB.getAll("parcelas").then(todas => {
+        const alvo = body.querySelector("#ep_serie"); if (!alvo) return;
+        const serie = todas.filter(x => x.compraId === parcela.compraId && !x.antecipacao);
+        const antecip = todas.filter(x => x.antecipacao && x.antecipacao.compraId === parcela.compraId);
+        const mesHoje = currentMesRef();
+        const soma = (arr) => arr.reduce((t, x) => t + (Number(x.valor) || 0), 0);
+        const passadas = serie.filter(x => x.mesReferencia <= mesHoje), futuras = serie.filter(x => x.mesReferencia > mesHoje);
+        const ult = [...serie].sort((a, b) => a.mesReferencia.localeCompare(b.mesReferencia)).pop();
+        alvo.innerHTML = `<div class="serie-valores">
+          <div><span>Total</span><b>${fmtMoney(soma(serie) + soma(antecip))}</b><small>${serie.length} parcela(s)${antecip.length ? " + antecipação" : ""}</small></div>
+          <div><span>Até ${mesRefLabel(mesHoje)}</span><b class="money pos">${fmtMoney(soma(passadas) + soma(antecip))}</b><small>${passadas.length} parcela(s) já na fatura</small></div>
+          <div><span>Falta</span><b class="money ${futuras.length ? "warn" : "pos"}">${fmtMoney(soma(futuras))}</b><small>${futuras.length} nas próximas faturas${ult && futuras.length ? ` · até ${mesRefLabel(ult.mesReferencia)}` : ""}</small></div>
+        </div>`;
+      }).catch(() => {});
+    },
     actions: [
       { label: "Cancelar", class: "btn-secondary", onClick: () => Modal.close() },
       {
@@ -5338,7 +5362,8 @@ function abrirEditarLancamento(item) {
           <div class="field"><label>Valor (R$)</label><input id="ed_valor" type="text" placeholder="0,00"></div>
           ${item.recorrenciaId ? `<div class="field full"><div class="info-parcela">
             <div class="info-parcela-topo">🔁 ${item.totalParcelas ? `Parcela ${item.numero} de ${item.totalParcelas}` : `Ocorrência nº ${item.numero || "?"} (sem prazo definido)`}</div>
-            <div>Se mudar o valor, aplicar em:</div>
+            <div class="info-parcela-serie" id="dp_serie">Carregando os valores…</div>
+            <div style="margin-top:6px;">Se mudar o valor, aplicar em:</div>
             <label class="opc-rep"><input type="radio" name="ed_rep" value="esta" checked> Só nesta ${item.totalParcelas ? "parcela" : "ocorrência"}</label>
             <label class="opc-rep"><input type="radio" name="ed_rep" value="proximas"> Nesta e nas próximas</label>
             <label class="opc-rep"><input type="radio" name="ed_rep" value="todas"> Em todas, inclusive as anteriores</label>
@@ -5366,6 +5391,7 @@ function abrirEditarLancamento(item) {
         bodyHtml,
         onMount: (body) => {
           aplicarMascaraMoeda(body.querySelector("#ed_valor"), item.valor);
+          completarInfoRecorrencia(item);
           const selSt = body.querySelector("#ed_status"), wPg = body.querySelector("#ed_pagoDeWrap");
           if (selSt && wPg) selSt.addEventListener("change", () => { wPg.style.display = selSt.value === "Pago" ? "" : "none"; });
         },
@@ -6194,17 +6220,38 @@ function infoRecorrenciaHtml(l) {
       <div class="info-parcela-serie" id="dp_serie">Carregando as outras parcelas…</div>
     </div></div>`;
 }
-// Completa o quadro com o que já foi pago da série e a próxima parcela.
+// Resumo em reais de uma série (parcelada ou recorrente): total, já pago e quanto falta.
+function resumoSerieHtml(l, serie) {
+  const ord = [...serie].sort((a, b) => (a.data || "").localeCompare(b.data || ""));
+  const pago = ord.reduce((t, x) => t + valorJaPago(x), 0);
+  const nPagas = ord.filter(x => x.status === "Pago" || x.status === "Recebido").length;
+  const abertas = ord.filter(x => valorRestante(x) > 0.004 && x.status !== "Recebido");
+  const proxima = abertas.find(x => x.id !== l.id && (x.data || "") >= (l.data || "")) || abertas.find(x => x.id !== l.id);
+  const ultima = ord[ord.length - 1];
+  const linhaProx = proxima ? `<div>Próxima: ${fmtDate(proxima.data)} (${fmtMoney(proxima.valor)})${!l.recorrenciaSemPrazo && ultima ? ` · última: ${fmtDate(ultima.data)}` : ""}</div>` : "";
+  if (l.recorrenciaSemPrazo || !l.totalParcelas) {
+    const mensal = Number(l.valor) || 0;
+    return `<div class="serie-valores">
+      <div><span>Já pago</span><b class="money pos">${fmtMoney(pago)}</b><small>${nPagas} vez(es)</small></div>
+      <div><span>Valor por mês</span><b>${fmtMoney(mensal)}</b><small>sem prazo para acabar</small></div>
+      <div><span>Em 12 meses</span><b class="money warn">${fmtMoney(mensal * 12)}</b><small>estimativa</small></div>
+    </div>${linhaProx}`;
+  }
+  const total = ord.reduce((t, x) => t + (Number(x.valor) || 0), 0);
+  const falta = abertas.reduce((t, x) => t + valorRestante(x), 0);
+  return `<div class="serie-valores">
+      <div><span>Total</span><b>${fmtMoney(total)}</b><small>${ord.length} parcela(s) lançada(s)</small></div>
+      <div><span>Já pago</span><b class="money pos">${fmtMoney(pago)}</b><small>${nPagas} de ${l.totalParcelas}</small></div>
+      <div><span>Falta pagar</span><b class="money ${falta > 0.004 ? "warn" : "pos"}">${fmtMoney(falta)}</b><small>${abertas.length} parcela(s)</small></div>
+    </div>${linhaProx}`;
+}
+// Completa o quadro com os valores da série (total, já pago, falta) e a próxima parcela.
 async function completarInfoRecorrencia(l) {
   const alvo = document.getElementById("dp_serie");
   if (!alvo || !l.recorrenciaId) return;
   try {
-    const serie = (await DB.getAll("lancamentos")).filter(x => x.recorrenciaId === l.recorrenciaId)
-      .sort((a, b) => (a.data || "").localeCompare(b.data || ""));
-    const pagas = serie.filter(x => x.status === "Pago").length;
-    const proxima = serie.find(x => x.id !== l.id && (x.data || "") > (l.data || "") && x.status !== "Pago");
-    alvo.innerHTML = `Já pagas: <strong>${pagas}${l.totalParcelas ? ` de ${l.totalParcelas}` : ""}</strong>` +
-      (proxima ? ` · próxima: ${fmtDate(proxima.data)} (${fmtMoney(proxima.valor)})` : "");
+    const serie = (await DB.getAll("lancamentos")).filter(x => x.recorrenciaId === l.recorrenciaId);
+    alvo.innerHTML = resumoSerieHtml(l, serie);
   } catch (e) { alvo.textContent = ""; }
 }
 
