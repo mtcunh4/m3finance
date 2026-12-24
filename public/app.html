@@ -448,6 +448,8 @@ table.data-table tbody tr.row-avencer td:first-child{box-shadow: inset 3px 0 0 v
 .cf-barra{height:8px; border-radius:6px; background:var(--bg-soft); overflow:hidden;}
 .cf-barra span{display:block; height:100%; border-radius:6px; background:var(--red); opacity:.75;}
 tr.cf-total td{border-top:2px solid var(--border);}
+.bal-chips{flex-wrap:wrap;}
+.bal-var{font-weight:700;} .bal-var.bom{color:var(--green);} .bal-var.ruim{color:var(--red);}
 .an-lista{display:flex; flex-direction:column; gap:6px; max-height:300px; overflow:auto; padding:2px;}
 .an-item{display:flex !important; align-items:center; gap:12px; padding:9px 12px; border:1px solid var(--border); border-radius:10px; background:var(--input-bg); margin:0 !important; font-weight:500 !important; cursor:pointer; text-align:left; color:var(--text); font-size:13px;}
 .an-item input{width:auto !important; margin:0;}
@@ -774,6 +776,9 @@ tbody tr[data-valor]{cursor:cell; user-select:none;}
       </button>
       <button class="nav-item" data-view="contasReceber">
         <span class="nav-ic">◈</span> Contas a Receber
+      </button>
+      <button class="nav-item" data-view="balanco">
+        <span class="nav-ic">⚖</span> Balanço
       </button>
       <button class="nav-item" data-view="relatorios">
         <span class="nav-ic">▥</span> Relatórios
@@ -2167,8 +2172,8 @@ function lerValorMascarado(input) {
 /* ---------- Versão do app (única fonte da verdade) ----------
    A cada atualização, muda o número aqui e a descrição curta.
    O texto aparece sozinho no rodapé do menu lateral. */
-const APP_VERSION = "8.7"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
-const APP_VERSION_DATA = "22/12/2026";
+const APP_VERSION = "8.8"; // numeração: 6.7, 6.8, 6.9 e depois 7.0 (nunca 6.10)
+const APP_VERSION_DATA = "24/12/2026";
 const APP_VERSION_DESC = "Filtro de período com \"Mês\" (um mês de uma vez) antes do \"de / até\", que vale quando preenchido";
 document.addEventListener("DOMContentLoaded", () => {
   const badge = document.getElementById("appVersionBadge");
@@ -8347,6 +8352,136 @@ async function calcularResumoMes(mesRef) {
   };
 }
 
+/* ---------- Balanço: fechamento do trimestre, semestre ou ano ----------
+   Usa o mesmo modelo dos relatórios (calcularModeloRelatorio), então os números batem
+   com o PDF/Excel. Compara com o período anterior do mesmo tamanho. */
+let _balAno = null, _balPer = "ano";
+function balancoMeses(ano, per) {
+  const m = (n) => `${ano}-${String(n).padStart(2, "0")}`;
+  const faixas = { t1: [1, 3], t2: [4, 6], t3: [7, 9], t4: [10, 12], s1: [1, 6], s2: [7, 12], ano: [1, 12] };
+  const [a, b] = faixas[per] || faixas.ano;
+  return { ini: m(a), fim: m(b) };
+}
+function balancoAnterior(ano, per) {
+  const ordem = { t1: ["t4", -1], t2: ["t1", 0], t3: ["t2", 0], t4: ["t3", 0], s1: ["s2", -1], s2: ["s1", 0], ano: ["ano", -1] };
+  const [p, d] = ordem[per] || ordem.ano;
+  return { ano: ano + d, per: p };
+}
+const BAL_ROTULOS = { t1: "1º trimestre", t2: "2º trimestre", t3: "3º trimestre", t4: "4º trimestre", s1: "1º semestre", s2: "2º semestre", ano: "Ano inteiro" };
+async function renderBalancoView(container) {
+  const hoje = new Date();
+  if (_balAno === null) _balAno = hoje.getFullYear();
+  container.appendChild(el("span", { class: "module-badge" }, "Balanço"));
+  const panel = el("div", { class: "panel" });
+  panel.appendChild(el("div", { class: "panel-header" }, [el("h2", {}, "Balanço do período")]));
+  panel.appendChild(el("p", { class: "section-note", style: "margin-top:-4px;" }, "Escolha o ano e o período para fechar: trimestre, semestre ou o ano inteiro. Mostra receitas, despesas (avulsas e cartão), o resultado, as categorias e o combustível, comparando com o período anterior."));
+  const linha = el("div", { class: "filtro-linha", style: "display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px;" });
+  linha.appendChild(el("label", { style: "font-size:12.5px; color:var(--text-muted); margin:0;" }, "Ano:"));
+  const selAno = el("select");
+  for (let y = hoje.getFullYear() - 6; y <= hoje.getFullYear() + 1; y++) selAno.appendChild(el("option", { value: String(y) }, String(y)));
+  selAno.value = String(_balAno);
+  linha.appendChild(selAno);
+  const chips = el("div", { class: "import-tabs bal-chips", style: "margin:0;" });
+  Object.keys(BAL_ROTULOS).forEach(k => chips.appendChild(el("button", { class: "import-tab" + (k === _balPer ? " active" : ""), "data-per": k, type: "button" }, BAL_ROTULOS[k])));
+  linha.appendChild(chips);
+  panel.appendChild(linha);
+  const botoes = el("div", { style: "display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;" });
+  const btnPdf = el("button", { class: "btn-secondary", type: "button" }, "⬇ Baixar PDF");
+  const btnXls = el("button", { class: "btn-secondary", type: "button" }, "⬇ Baixar Excel");
+  botoes.appendChild(btnPdf); botoes.appendChild(btnXls);
+  panel.appendChild(botoes);
+  const cardsWrap = el("div");
+  panel.appendChild(cardsWrap);
+  container.appendChild(panel);
+  const corpo = el("div");
+  container.appendChild(corpo);
+
+  let modeloAtual = null;
+  chips.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-per]"); if (!b) return;
+    _balPer = b.dataset.per;
+    chips.querySelectorAll("[data-per]").forEach(x => x.classList.toggle("active", x.dataset.per === _balPer));
+    refresh();
+  });
+  selAno.addEventListener("change", () => { _balAno = Number(selAno.value); refresh(); });
+  async function baixar(tipo) {
+    if (!modeloAtual) return;
+    const nome = `balanco_${_balAno}_${_balPer}`;
+    try {
+      if (tipo === "pdf") {
+        if (!window.jspdf || !window.jspdf.jsPDF) throw new Error("a biblioteca de PDF não carregou (recarregue a página)");
+        baixarArquivoRel(gerarPDFRelatorio(modeloAtual, window.jspdf.jsPDF).output("blob"), nome + ".pdf");
+      } else baixarArquivoRel(gerarXLSXRelatorio(modeloAtual), nome + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      showToast("Balanço baixado", "success");
+    } catch (e) { showToast("Não consegui gerar o arquivo: " + (e.message || e), "error"); }
+  }
+  btnPdf.addEventListener("click", () => baixar("pdf"));
+  btnXls.addEventListener("click", () => baixar("xls"));
+
+  async function refresh() {
+    const ano = _balAno, per = _balPer;
+    const p = balancoMeses(ano, per);
+    const ant = balancoAnterior(ano, per), pa = balancoMeses(ant.ano, ant.per);
+    const [m, ma] = await Promise.all([coletarModeloRelatorio(p.ini, p.fim, true), coletarModeloRelatorio(pa.ini, pa.fim, true)]);
+    modeloAtual = m;
+    const r = m.resumo, ra = ma.resumo;
+    const comb = m.combustivel || { totalGasto: 0, totalLitros: 0, qtd: 0, precoMedio: 0, mediaGastoMes: 0, porMes: [] };
+    const combA = ma.combustivel || { totalGasto: 0 };
+    const rotAnt = `${BAL_ROTULOS[ant.per] === "Ano inteiro" ? "" : BAL_ROTULOS[ant.per] + " "}${ant.ano}`;
+    const varTxt = (a, b, maiorEhBom) => {
+      if (!b) return `antes: ${fmtMoney(0)}`;
+      const pct = ((a - b) / Math.abs(b)) * 100;
+      const bom = maiorEhBom ? pct >= 0 : pct <= 0;
+      return `<span class="bal-var ${Math.abs(pct) < 0.5 ? "" : bom ? "bom" : "ruim"}">${pct >= 0 ? "▲" : "▼"} ${Math.abs(pct).toFixed(1).replace(".", ",")}%</span> vs ${rotAnt} (${fmtMoney(b)})`;
+    };
+    cardsWrap.innerHTML = "";
+    const grid = el("div", { class: "grid-cards" });
+    const card = (lab, val, subHtml, cls) => { const c = kpiCard(lab, val, "", cls); const s = el("div", { class: "kpi-sub" }); s.innerHTML = subHtml; c.appendChild(s); return c; };
+    grid.appendChild(card("Receitas", fmtMoney(r.totalReceitas), varTxt(r.totalReceitas, ra.totalReceitas, true), "info"));
+    grid.appendChild(card("Despesas", fmtMoney(r.totalDespesas), `avulsas ${fmtMoney(r.totalAvulsas)} · cartão ${fmtMoney(r.totalCartao)}<br>${varTxt(r.totalDespesas, ra.totalDespesas, false)}`, "neg"));
+    grid.appendChild(card("Resultado", fmtMoney(r.resultado), `Receitas − despesas<br>${ra.totalReceitas || ra.totalDespesas ? `antes: ${fmtMoney(ra.resultado)}` : ""}`, r.resultado >= 0 ? "info" : "neg"));
+    grid.appendChild(card("Combustível", fmtMoney(comb.totalGasto), `${comb.qtd} abastecimento(s) · ${String((comb.totalLitros || 0).toFixed(1)).replace(".", ",")} L<br>${varTxt(comb.totalGasto, combA.totalGasto, false)}`, "warn"));
+    cardsWrap.appendChild(grid);
+
+    corpo.innerHTML = "";
+    // Mês a mês
+    const pMes = el("div", { class: "panel" });
+    pMes.appendChild(el("div", { class: "panel-header" }, [el("h2", {}, `Mês a mês · ${BAL_ROTULOS[per]} ${ano}`)]));
+    const combMes = Object.fromEntries((comb.porMes || []).map(x => [x.mes, x.gasto]));
+    const linhas = m.porMes.map(x => `<tr><td>${mesRefLabel(x.mes)}</td><td class="num money info">${fmtMoney(x.receitas)}</td><td class="num">${fmtMoney(x.avulsas)}</td><td class="num">${fmtMoney(x.cartao)}</td><td class="num money neg">${fmtMoney(x.totalDespesas)}</td><td class="num money ${x.resultado >= 0 ? "info" : "neg"}"><b>${fmtMoney(x.resultado)}</b></td><td class="num">${combMes[x.mes] ? fmtMoney(combMes[x.mes]) : "—"}</td></tr>`).join("");
+    pMes.appendChild(el("div", { class: "table-wrap" }));
+    pMes.lastChild.innerHTML = `<table class="data-table"><thead><tr><th>Mês</th><th class="num">Receitas</th><th class="num">Despesas avulsas</th><th class="num">Cartão</th><th class="num">Total despesas</th><th class="num">Resultado</th><th class="num">Combustível</th></tr></thead><tbody>${linhas}
+      <tr class="cf-total"><td><b>Total</b></td><td class="num money info"><b>${fmtMoney(r.totalReceitas)}</b></td><td class="num">${fmtMoney(r.totalAvulsas)}</td><td class="num">${fmtMoney(r.totalCartao)}</td><td class="num money neg"><b>${fmtMoney(r.totalDespesas)}</b></td><td class="num money ${r.resultado >= 0 ? "info" : "neg"}"><b>${fmtMoney(r.resultado)}</b></td><td class="num">${fmtMoney(comb.totalGasto)}</td></tr></tbody></table>`;
+    corpo.appendChild(pMes);
+
+    // Categorias
+    const pCat = el("div", { class: "panel" });
+    pCat.appendChild(el("div", { class: "panel-header" }, [el("h2", {}, "Despesas por categoria")]));
+    const antPorCat = Object.fromEntries(ma.porCategoria.map(c => [c.nome, c.total]));
+    const maxCat = m.porCategoria.length ? m.porCategoria[0].total : 1;
+    pCat.appendChild(el("div", { class: "table-wrap" }));
+    pCat.lastChild.innerHTML = m.porCategoria.length ? `<table class="data-table"><thead><tr><th>Categoria</th><th class="num">Avulsas</th><th class="num">Cartão</th><th class="num">Total</th><th style="width:20%"></th><th class="num">% do total</th><th class="num">Período anterior</th></tr></thead><tbody>${m.porCategoria.map(c => `<tr><td>${escaparTexto(c.nome)}</td><td class="num">${c.avulsa ? fmtMoney(c.avulsa) : "—"}</td><td class="num">${c.cartao ? fmtMoney(c.cartao) : "—"}</td><td class="num money neg"><b>${fmtMoney(c.total)}</b></td><td><div class="cf-barra"><span style="width:${Math.max(2, Math.round(c.total / (maxCat || 1) * 100))}%"></span></div></td><td class="num">${c.pct.toFixed(1).replace(".", ",")}%</td><td class="num" style="color:var(--text-muted)">${antPorCat[c.nome] ? fmtMoney(antPorCat[c.nome]) : "—"}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty-state">Nenhuma despesa neste período.</div>`;
+    corpo.appendChild(pCat);
+
+    // Combustível
+    const pComb = el("div", { class: "panel" });
+    pComb.appendChild(el("div", { class: "panel-header" }, [el("h2", {}, "Combustível")]));
+    const gC = el("div", { class: "grid-cards" });
+    gC.appendChild(kpiCard("Gasto", fmtMoney(comb.totalGasto), `${comb.qtd} abastecimento(s)`, "warn"));
+    gC.appendChild(kpiCard("Litros", `${(comb.totalLitros || 0).toFixed(1).replace(".", ",")} L`, comb.mediaLitrosMes ? `média de ${comb.mediaLitrosMes.toFixed(1).replace(".", ",")} L por mês` : ""));
+    gC.appendChild(kpiCard("Preço médio do litro", comb.precoMedio ? fmtMoney(comb.precoMedio) : "—", ""));
+    gC.appendChild(kpiCard("Média por mês", fmtMoney(comb.mediaGastoMes || 0), "nos meses com abastecimento"));
+    pComb.appendChild(gC);
+    if ((comb.porMes || []).length) {
+      pComb.appendChild(el("div", { class: "table-wrap", style: "margin-top:12px;" }));
+      pComb.lastChild.innerHTML = `<table class="data-table"><thead><tr><th>Mês</th><th class="num">Abastecimentos</th><th class="num">Litros</th><th class="num">Preço médio</th><th class="num">Gasto</th></tr></thead><tbody>${comb.porMes.map(x => `<tr><td>${mesRefLabel(x.mes)}</td><td class="num">${x.qtd}</td><td class="num">${x.litros.toFixed(1).replace(".", ",")} L</td><td class="num">${x.precoMedio ? fmtMoney(x.precoMedio) : "—"}</td><td class="num money neg">${fmtMoney(x.gasto)}</td></tr>`).join("")}</tbody></table>`;
+    }
+    corpo.appendChild(pComb);
+  }
+  await refresh();
+}
+
 async function renderRelatoriosView(container) {
   const filterBar = el("div", { class: "filter-bar" });
   const now = new Date();
@@ -10326,6 +10461,7 @@ const VIEW_TITLES = {
   compromissos: "Compromissos futuros",
   contasReceber: "Contas a Receber",
   relatorios: "Relatórios",
+  balanco: "Balanço",
   combustivel: "Combustível",
   notas: "Bloco de Notas",
   configuracoes: "Configurações",
@@ -10338,7 +10474,7 @@ const VIEW_ICONS = {
   dashboard: "◻", lancamentos: "✚", receitas: "↗", despesas: "↘",
   cartoes: "▤", faturas: "▦", importacao: "⇩", contasBancarias: "▥", categorias: "≡",
   contasPagar: "⏳", compromissos: "📅", pagamentosConta: "🧾", contasReceber: "◈", combustivel: "⛽", notas: "📝",
-  relatorios: "▥", configuracoes: "⚙", seguranca: "🛡", calculadora: "🧮", ajuda: "❓"
+  relatorios: "▥", balanco: "⚖", configuracoes: "⚙", seguranca: "🛡", calculadora: "🧮", ajuda: "❓"
 };
 
 const VIEW_RENDERERS = {
@@ -10356,6 +10492,7 @@ const VIEW_RENDERERS = {
   compromissos: renderCompromissosView,
   contasReceber: renderContasReceberView,
   relatorios: renderRelatoriosView,
+  balanco: renderBalancoView,
   combustivel: renderCombustivelView,
   notas: renderNotasView,
   configuracoes: renderConfiguracoesView,
